@@ -99,6 +99,9 @@ check(c1 and c1["central"] and c1["status"] == "queued", "one central claim queu
 check(c1["quote_verified"] and c1["seconds"] == 5, "quote verified against transcript, timestamp parsed")
 check(extract.central_claim(packet, {"title": "t", "checkable": False, "why_not": "Only opinions.", "quote": "", "claim": "", "timestamp": "", "where": "speech", "type": "other", "stated_source": ""}) is None,
       "no checkable claim -> nothing traced")
+two = extract.central_claim(packet, {"title": "t", "checkable": True, "quote": "crime is up 40 percent since 2020 and it's the mayor's fault",
+                                     "claim": "c", "timestamp": "0:05", "where": "speech", "type": "statistic", "stated_source": ""})
+check(two["quote_verified"], "a quote that runs across two transcript lines still verifies (time marks ignored)")
 check(extract._pick_frames(list(range(16)), 10) == [0, 2, 3, 5, 7, 8, 10, 12, 13, 15] and len(extract._pick_frames([1, 2], 10)) == 2, "extraction sees at most 10 frames, spread evenly")
 
 print("fixes from the first real check (2026-10-30)")
@@ -120,7 +123,7 @@ out, done = t3.handle("complete_trace", done_args)
 check(done is None and out.startswith("NOT YET") and "records" in out, "stopping at an article with budget left is pushed back once")
 out, done = t3.handle("complete_trace", {**done_args, "unknowns": ["grant pages unreachable"]})
 check(done is not None, "second finish is accepted")
-check(tracer.bottom_is_article(clid2), "chain bottoming at an article triggers the Opus retry")
+check(tracer.bottom_is_article(clid2), "chain bottoming at an article triggers the retry")
 check(not tracer.bottom_is_article(clid), "chain bottoming at a record does not")
 # migration: a database made before source_type existed
 import sqlite3

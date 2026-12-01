@@ -102,11 +102,15 @@ def run_check(check_id):
 
     try:
         db.update_check(check_id, status="running", step="Starting", error="")
+        db.merge_check_data(check_id, version=config.VERSION, models={
+            "extract": config.EXTRACT_MODEL, "trace": config.TRACE_MODEL,
+            "retry": config.RETRY_MODEL if config.OPUS_RETRY else "off"})
         budget.take_check()
         budget.ensure_ai()
 
         # 2 · Capture (the transcript is saved as soon as it exists, so the phone can show it)
-        packet = capture.capture(check["url"], frames_dir(check_id), progress=step, on_update=early)
+        with budget.scope(check_id, "capture"):
+            packet = capture.capture(check["url"], frames_dir(check_id), progress=step, on_update=early)
         warnings += packet["warnings"]
         frames_meta = [{"t": f["t"], "name": f["name"]} for f in packet["frames"]]
         db.update_check(check_id, creator=packet["creator"], posted_at=packet["posted_at"], caption=packet["caption"],
@@ -118,7 +122,8 @@ def run_check(check_id):
 
         # 3 · The one central claim
         step("Finding the central claim")
-        extracted = extract.extract(packet)
+        with budget.scope(check_id, "extract"):
+            extracted = extract.extract(packet)
         db.update_check(check_id, title=extracted.get("title", "") or packet.get("title", ""))
         c = extract.central_claim(packet, extracted)
         if not c:
@@ -144,6 +149,8 @@ def run_check(check_id):
         traceback.print_exc()
         db.merge_check_data(check_id, warnings=warnings)
         db.update_check(check_id, status="error", step="", error=str(e)[:400])
+    finally:
+        budget.finish(check_id)
 
 
 def _trace_queued(check_id, transcript, step):
@@ -179,3 +186,5 @@ def run_single_claim(check_id, claim_id):
         _trace_queued(check_id, check.get("transcript", ""), lambda s: None)
     except budget.BudgetError as e:
         db.update_claim(claim_id, status="failed", bottom_line=e.public)
+    finally:
+        budget.finish(check_id)

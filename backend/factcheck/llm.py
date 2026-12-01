@@ -25,7 +25,7 @@ def create(**kwargs):
     for attempt in range(5):
         try:
             resp = client().messages.create(**kwargs)
-            budget.record(usd=budget.claude_cost(resp.model or kwargs.get("model"), resp.usage))
+            budget.charge_claude(resp.model or kwargs.get("model"), resp.usage)
             return resp
         except anthropic.APIStatusError as e:
             last = e

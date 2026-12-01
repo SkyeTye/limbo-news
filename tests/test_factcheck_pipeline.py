@@ -158,8 +158,8 @@ print("pipeline")
 expect(check["status"] in ("done", "partial"), f"check finished ({check['status']}, error={check['error']!r})")
 expect(check["title"].startswith("Stanford study"), "title saved (no thesis in v0.6)")
 expect(len(check["data"]["frames"]) >= 5, "frames saved for the report")
-expect(central["verdict"] == "stretched" and central["ending"] == "origin_found" and central["confidence"] == "high", "central claim: Opus retry reached the origin")
-expect([a["model"] for a in central["data"]["attempts"]] == [config.TRACE_MODEL, config.RETRY_MODEL], "first Sonnet pass, then one Opus retry")
+expect(central["verdict"] == "stretched" and central["ending"] == "origin_found" and central["confidence"] == "high", "central claim: the retry reached the origin")
+expect([a["model"] for a in central["data"]["attempts"]] == [config.TRACE_MODEL, config.RETRY_MODEL], "first pass, then one retry (Sonnet with double budget since 0.6.1)")
 expect([h["kind"] for h in chain] == ["secondary", "secondary", "primary"], "chain: viral post -> news story -> study")
 expect(chain[1]["mutation"] == "number_changed", "mutation recorded on the hop where it happened")
 expect([h["source_type"] for h in chain] == ["news_or_analysis", "news_or_analysis", "study_or_dataset"], "source types recorded on every hop")
@@ -174,6 +174,13 @@ expect(calls["max_breakpoints"] <= 1, "one rolling cache breakpoint in messages"
 expect(len(db.audit_for(cid)) >= 10, f"research log has every step ({len(db.audit_for(cid))} entries)")
 with db.conn() as c:
     expect(c.execute("select count(*) from citations").fetchone()[0] >= 2, "who-cites-whom edges")
+cost = check["data"].get("cost") or {}
+st = cost.get("stages", {})
+expect(check["data"].get("version") == config.VERSION and cost.get("version") == config.VERSION, f"check stamped with version {config.VERSION}")
+expect(check["data"]["models"]["extract"] == config.EXTRACT_MODEL == "claude-haiku-5-5", "Haiku finds the claim")
+expect(set(st) >= {"extract", "trace", "retry"} and st["extract"]["model"] == config.EXTRACT_MODEL, f"cost split by stage: {sorted(st)}")
+expect(st["extract"]["calls"] >= 1 and st["trace"]["calls"] >= 1 and st["retry"]["calls"] >= 1 and st["trace"]["input"] > 0, "calls and tokens counted per stage")
+expect(abs(cost["usd"] - sum(v["usd"] for v in st.values())) < 1e-6 and cost["usd"] > 0, f"total = sum of stages (${cost['usd']:.4f})")
 print(f"\nALL {ok} PIPELINE CHECKS PASSED · {calls['n']} scripted Claude calls")
 
 if "--serve" in sys.argv:

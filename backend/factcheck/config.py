@@ -28,12 +28,18 @@ FC_DIR = os.path.join(DATA_DIR, "factcheck")
 DB_PATH = os.path.join(FC_DIR, "library.db")
 FILES_DIR = os.path.join(FC_DIR, "files")
 
-# Models. The pilot traces with Sonnet; Opus is the one retry for a central claim that ends badly.
+# Stamped on every check (checks.data.version and data.cost.version), so results can be compared by version.
+VERSION = "0.6.1"
+
+# Models. Sonnet traces. Since 0.6.1 (cost levers, research/cost-reduction.md):
+#  - Haiku finds the central claim (it still sees the frames; on Haiku they cost about a tenth of a cent),
+#  - the one retry for a central claim that ends badly is Sonnet again with double the budget, not Opus.
+# Set FACTCHECK_RETRY_MODEL=claude-opus-5-5 or FACTCHECK_EXTRACT_MODEL=claude-sonnet-5-5 in Railway to go back.
 TRACE_MODEL = os.environ.get("FACTCHECK_TRACE_MODEL", "claude-sonnet-5-5")
-EXTRACT_MODEL = os.environ.get("FACTCHECK_EXTRACT_MODEL", TRACE_MODEL)
+EXTRACT_MODEL = os.environ.get("FACTCHECK_EXTRACT_MODEL", "claude-haiku-5-5")
 CONTEXT_MODEL = os.environ.get("FACTCHECK_CONTEXT_MODEL", TRACE_MODEL)
-RETRY_MODEL = os.environ.get("FACTCHECK_RETRY_MODEL", "claude-opus-5-5")
-OPUS_RETRY = _flag("FACTCHECK_OPUS_RETRY", True)
+RETRY_MODEL = os.environ.get("FACTCHECK_RETRY_MODEL", TRACE_MODEL)
+OPUS_RETRY = _flag("FACTCHECK_OPUS_RETRY", True)  # the retry on/off switch (name kept so Railway settings still work)
 
 # Budgets per claim. The central claim gets the full budget, claims 2 and 3 get less.
 MAX_CLAIMS = 1  # v0.6: one central claim per video

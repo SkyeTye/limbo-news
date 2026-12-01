@@ -12,7 +12,7 @@ import inspect
 import json
 import re
 
-from . import config, db, llm, web
+from . import budget, config, db, llm, web
 from ..tools.web_search import web_search
 from .capture import PLATFORM_NAME
 
@@ -470,13 +470,13 @@ def _prior_chain(claim_id):
 
 
 def bottom_is_article(claim_id):
-    """True when the chain ends at an article rather than a record (Diagram 2: triggers the Opus retry)."""
+    """True when the chain ends at an article rather than a record (Diagram 2: triggers the retry)."""
     hops = db.hops_for(claim_id)
     return bool(hops) and is_article(hops[-1])
 
 
 def trace_claim(check, claim, transcript, central):
-    """Run the trace (and the Opus retry if the central claim ends badly). Updates the claim row."""
+    """Run the trace (and the one retry if the central claim ends badly). Updates the claim row."""
     hop_limit = config.CENTRAL_HOPS if central else config.OTHER_HOPS
     read_limit = config.CENTRAL_READS if central else config.OTHER_READS
     ctx = _context_window(transcript, claim.get("seconds"), claim.get("quote"))
@@ -487,14 +487,16 @@ def trace_claim(check, claim, transcript, central):
         max_turns = reads * 2 + hops + 10
         return llm.run_agent(model, SYSTEM, _prompt(check, claim, ctx, prior), TOOLS, t.handle, "complete_trace", max_turns=max_turns)
 
-    result = run(config.TRACE_MODEL, hop_limit, read_limit, 1)
+    with budget.scope(check["id"], "trace"):
+        result = run(config.TRACE_MODEL, hop_limit, read_limit, 1)
     attempts = [{"model": config.TRACE_MODEL, "result": result}]
     bad = (result is None or result.get("ending") in ("stopped", "dead_end") or result.get("confidence") == "low"
            or bottom_is_article(claim["id"]))
     if central and bad and config.OPUS_RETRY:
         db.update_claim(claim["id"], model=config.RETRY_MODEL)
         db.merge_claim_data(claim["id"], retrying=True)
-        retry = run(config.RETRY_MODEL, hop_limit * 2, read_limit * 2, 2, prior=_prior_chain(claim["id"]))
+        with budget.scope(check["id"], "retry"):
+            retry = run(config.RETRY_MODEL, hop_limit * 2, read_limit * 2, 2, prior=_prior_chain(claim["id"]))
         attempts.append({"model": config.RETRY_MODEL, "result": retry})
         if retry is not None:
             result = retry

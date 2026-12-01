@@ -84,7 +84,9 @@ def central_claim(packet, extracted):
     q = (extracted.get("quote") or "").strip()
     if not extracted.get("checkable", True) or not q or not (extracted.get("claim") or "").strip():
         return None
-    haystack = _norm(" ".join([packet.get("transcript", ""), packet.get("caption", "")]))
+    # Transcript lines start with [m:ss] marks; drop them so a quote that runs across two lines still matches.
+    text = re.sub(r"\[\d{1,2}(?::\d{2}){1,2}\]", " ", packet.get("transcript", "") or "")
+    haystack = _norm(" ".join([text, packet.get("caption", "") or ""]))
     verified = _norm(q) in haystack if extracted.get("where") != "on_screen" else None
     return {
         "quote": q, "claim": extracted["claim"].strip(), "timestamp": extracted.get("timestamp", ""),

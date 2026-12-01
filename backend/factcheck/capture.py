@@ -95,7 +95,7 @@ def _iso(ts):
 
 def _sc(path, params, timeout=60):
     budget.ensure_lookup()
-    budget.record(lookups=1)  # counted up front, so even a failed request counts
+    budget.record(lookups=1, note=True)  # counted up front, so even a failed request counts
     r = requests.get(SC_BASE + path, params={k: v for k, v in params.items() if v not in (None, "")},
                      headers={"x-api-key": config.scrape_key()}, timeout=timeout)
     try:
@@ -461,7 +461,7 @@ def transcribe_groq(audio_path, seconds):
             timeout=120)
     if not r.ok:
         raise RuntimeError(f"Groq {r.status_code}: {r.text[:200]}")
-    budget.record(usd=budget.groq_cost(seconds))
+    budget.record(usd=budget.groq_cost(seconds), note=True)
     j = r.json()
     segs = [{"start": s.get("start"), "end": s.get("end"), "text": (s.get("text") or "").strip()} for s in j.get("segments") or []]
     words = " ".join(s["text"] for s in segs).split()
