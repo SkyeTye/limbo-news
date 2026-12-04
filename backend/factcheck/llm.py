@@ -76,9 +76,11 @@ def _mark_cache(messages):
             blk["cache_control"] = {"type": "ephemeral"}
 
 
-def run_agent(model, system, user_prompt, tools, handle_tool, finish_tool, max_turns=30, nudge_at=6, max_tokens=6000, on_turn=None):
+def run_agent(model, system, user_prompt, tools, handle_tool, finish_tool, max_turns=30, nudge_at=6, max_tokens=6000, on_turn=None,
+              on_response=None):
     """Generic loop. handle_tool(name, input) -> (result_text, finished_payload_or_None).
-    Stops when the finish tool is accepted, or after max_turns (returns None)."""
+    Stops when the finish tool is accepted, or after max_turns (returns None).
+    on_response(turn, resp), if given, sees each model reply (for the step log); it can never stop the loop."""
     messages = [{"role": "user", "content": [{"type": "text", "text": user_prompt}]}]
     sys_blocks = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     for turn in range(max_turns):
@@ -86,6 +88,11 @@ def run_agent(model, system, user_prompt, tools, handle_tool, finish_tool, max_t
         resp = create(model=model, max_tokens=max_tokens, system=sys_blocks, tools=tools, messages=messages)
         if on_turn:
             on_turn(turn)
+        if on_response:
+            try:
+                on_response(turn, resp)
+            except Exception as e:  # logging must never break a trace
+                print("[llm] on_response failed:", e)
         assistant = [b.model_dump(exclude_none=True) for b in resp.content]
         messages.append({"role": "assistant", "content": assistant})
         results, finished = [], None

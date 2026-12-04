@@ -62,7 +62,8 @@ def _pick_frames(frames, n):
     return [frames[round(i * (len(frames) - 1) / (n - 1))] for i in range(n)]
 
 
-def extract(packet):
+def build_content(packet):
+    """What the model sees: the picked frames, then the text. Returns (content blocks, the picked frames)."""
     lines = [f"A {PLATFORM_NAME.get(packet['platform'], 'social')} video by {packet.get('creator') or 'an unknown creator'}"
              + (f", posted {packet['posted_at']}" if packet.get("posted_at") else "")
              + (f", {stamp(packet['duration'])} long." if packet.get("duration") else ".")]
@@ -76,6 +77,12 @@ def extract(packet):
     lines += ["", "TRANSCRIPT\n" + (packet.get("transcript") or "(none available: the video may have no speech)"),
               "", "CAPTION\n" + (packet.get("caption") or "(none)"), "\nFind the one central, checkable claim."]
     content.append({"type": "text", "text": "\n".join(lines)})
+    return content, frames
+
+
+def extract(packet, content=None):
+    if content is None:
+        content, _ = build_content(packet)
     return llm.structured(config.EXTRACT_MODEL, SYSTEM, content, "record_central_claim", SCHEMA, max_tokens=1500)
 
 

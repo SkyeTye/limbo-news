@@ -12,7 +12,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from . import config, db
+from . import config, db, steplog
 
 
 class BudgetError(Exception):
@@ -84,6 +84,7 @@ def scope(check_id, stage):
 
 
 def _note(usd, model="", usage=None, lookups=0):
+    steplog.note_cost(usd, model, _tokens(usage) if model else None)  # the current step's own cost (audit page)
     sc = _scope.get()
     if not sc or not sc[0]:
         return

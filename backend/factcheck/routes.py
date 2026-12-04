@@ -16,7 +16,7 @@ from datetime import timedelta
 
 from flask import Blueprint, abort, jsonify, request, send_file, send_from_directory, session
 
-from . import budget, capture, config, db, pipeline
+from . import budget, capture, config, db, pipeline, steplog
 
 bp = Blueprint("factcheck", __name__)
 _fails = defaultdict(deque)
@@ -133,6 +133,12 @@ def _frontend():
 @bp.route("/check/<path:_rest>")
 def page(_rest=None):
     return send_from_directory(_frontend(), "check.html")
+
+
+@bp.route("/check/audit/<cid>")
+def audit_page(cid):
+    """The audit tool: every step of a check, its rules, and the tool calls under it. Its data needs sign-in."""
+    return send_from_directory(_frontend(), "audit.html")
 
 
 # ---------- API ----------
@@ -283,6 +289,38 @@ def event(cid):
 def audit(cid):
     _require()
     return jsonify({"audit": db.audit_for(cid)})
+
+
+@bp.route("/api/check/<cid>/steps")
+def steps(cid):
+    """Step records for the audit page: each step with its rules and the tool calls made during it,
+    the frozen search results, the prompts the steps ran on, and other checks of the same video to compare."""
+    _require()
+    check = db.get_check(cid)
+    if not check:
+        abort(404)
+    run = request.args.get("run") or None
+    rows = db.steps_for(cid, run=run)
+    by_step, loose = defaultdict(list), []
+    for e in db.audit_for(cid):
+        (by_step[e["step_id"]] if e.get("step_id") else loose).append(e)
+    for s in rows:
+        s["events"] = by_step.get(s["id"], [])
+    versions = [v for s in rows for k, v in (s.get("settings") or {}).items() if k in ("prompt", "tools") and isinstance(v, str)]
+    data = check.get("data") or {}
+    claims = [{k: c.get(k) for k in ("id", "claim", "quote", "where_said", "timestamp", "status", "ending", "verdict",
+                                     "confidence", "bottom_line", "model")} for c in db.claims_for(cid)]
+    others = [{"id": o["id"], "status": o["status"], "created_at": o["created_at"], "version": (o.get("data") or {}).get("version", ""),
+               "usd": ((o.get("data") or {}).get("cost") or {}).get("usd"), "this": o["id"] == cid}
+              for o in db.checks_for_url(check.get("clean_url") or "")]
+    return jsonify({
+        "check": {"id": cid, "url": check.get("url"), "platform": check.get("platform"), "creator": check.get("creator"),
+                  "title": check.get("title"), "status": check.get("status"), "error": check.get("error"),
+                  "created_at": check.get("created_at"), "version": data.get("version", ""), "models": data.get("models", {}),
+                  "cost": data.get("cost", {}), "no_claim": data.get("no_claim", ""), "claims": claims},
+        "steps": rows, "unassigned": loose, "searches": db.searches_for(cid), "prompts": db.prompts_get(versions),
+        "rules": steplog.RULES, "others": others,
+    })
 
 
 @bp.route("/api/check/<cid>/frames/<name>")

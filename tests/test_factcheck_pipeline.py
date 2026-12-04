@@ -181,6 +181,56 @@ expect(check["data"]["models"]["extract"] == config.EXTRACT_MODEL == "claude-hai
 expect(set(st) >= {"extract", "trace", "retry"} and st["extract"]["model"] == config.EXTRACT_MODEL, f"cost split by stage: {sorted(st)}")
 expect(st["extract"]["calls"] >= 1 and st["trace"]["calls"] >= 1 and st["retry"]["calls"] >= 1 and st["trace"]["input"] > 0, "calls and tokens counted per stage")
 expect(abs(cost["usd"] - sum(v["usd"] for v in st.values())) < 1e-6 and cost["usd"] > 0, f"total = sum of stages (${cost['usd']:.4f})")
+
+print("step records (audit page)")
+steps = db.steps_for(cid)
+names = [(x["name"], x["attempt"]) for x in steps]
+expect(names == [("intake", 1), ("capture", 1), ("find_claim", 1), ("trace", 1), ("decide_retry", 1), ("trace", 2), ("result", 1)],
+       f"one record per step, in order: {[n for n, _ in names]}")
+expect(all(x["status"] == "done" and x["ended_at"] for x in steps), "every step finished and was timed")
+byname = {(x["name"], x["attempt"]): x for x in steps}
+expect(abs(sum(x["usd"] for x in steps) - cost["usd"]) < 1e-6, "step costs add up to the check's cost")
+expect(byname[("find_claim", 1)]["settings"]["model"] == config.EXTRACT_MODEL and byname[("find_claim", 1)]["calls"] == 1, "claim finder: model and one call recorded")
+expect("TRANSCRIPT" in byname[("find_claim", 1)]["input"]["text"] and byname[("find_claim", 1)]["input"]["frames"], "claim finder: what it saw is saved (text and frame list)")
+expect({r["id"] for r in byname[("find_claim", 1)]["rules"]} >= {"checkable", "quote_in_text", "claim_25_words"}, "claim finder: its rules are recorded")
+t1, t2 = byname[("trace", 1)], byname[("trace", 2)]
+expect(t1["settings"]["model"] == config.TRACE_MODEL and t2["settings"]["read_limit"] == 2 * t1["settings"]["read_limit"], "trace settings: model and budgets per attempt")
+expect("CLAIM TO TRACE" in t1["input"]["prompt"] and "A FIRST TRACER ALREADY WORKED ON THIS" in t2["input"]["prompt"], "trace prompts saved in full")
+prompts = db.prompts_get([t1["settings"]["prompt"], t1["settings"]["tools"]])
+expect(prompts[t1["settings"]["prompt"]]["text"] == tracer.SYSTEM, "the tracer's prompt is kept by version")
+receipts = [r for x in (t1, t2) for r in x["rules"] if r["id"] == "receipt_word_for_word"]
+expect(any(r["ok"] is False for r in receipts) and any(r["ok"] is True for r in receipts), "receipt check: passes and the rejection are both recorded")
+ev_ids = {e["id"] for e in db.audit_for(cid) if e.get("step_id") in (t1["id"], t2["id"])}
+expect(all(r.get("audit_id") in ev_ids for x in (t1, t2) for r in x["rules"] if r.get("audit_id")), "each tool-call rule points at its logged call")
+expect(any(e["tool"] == "model_turn" for e in db.audit_for(cid)), "model turns logged with their tokens")
+expect(t2["output"]["result"]["verdict"] == "stretched" and len(t2["output"]["chain"]) == 3, "trace output: verdict and chain")
+dr = byname[("decide_retry", 1)]
+expect(dr["output"]["retry"] is True and any(r["ok"] is False for r in dr["rules"]), "retry decision: the failed rule that started the retry")
+expect(byname[("result", 1)]["output"]["used"] == "retry", "result: the retry's answer was used")
+srch = db.searches_for(cid)
+expect(srch and all(x["step_id"] in (t1["id"], t2["id"]) for x in srch) and any(x["engine"] == "factcheck_leads" for x in srch), f"search results frozen per step ({len(srch)})")
+expect(all(len(e["result"]) <= db.AUDIT_CHARS for e in db.audit_for(cid)), "tool results kept in full (up to 100,000 characters)")
+
+print("audit page + API")
+os.environ.pop("SLOW", None)
+from backend import server
+cl = server.app.test_client()
+expect(cl.get(f"/api/check/{cid}/steps").status_code == 401, "steps API needs sign-in")
+cl.post("/api/check/login", json={"password": "test-password-123"})
+r = cl.get(f"/api/check/{cid}/steps").get_json()
+expect(len(r["steps"]) == 7 and all("events" in x for x in r["steps"]) and sum(len(x["events"]) for x in r["steps"]) == len(db.audit_for(cid)),
+       "steps API: every logged call sits under its step")
+expect(r["rules"]["receipt_word_for_word"]["by"] == "code" and r["rules"]["checkable"]["by"] == "model", "steps API: rules in plain words, with who checks them")
+expect(r["prompts"] and r["others"] and r["others"][0]["this"], "steps API: prompts and other checks of the same video")
+page = cl.get(f"/check/audit/{cid}")
+expect(page.status_code == 200 and b"Audit" in page.data and b"/steps" in page.data, "audit page served at /check/audit/<id>")
+expect(b"\xe2\x80\x94" not in page.data, "no em dashes in the audit page")
+expect(cl.get(f"/check/{cid}").data.startswith(b"<!DOCTYPE html>") and b"check.js" in cl.get(f"/check/{cid}").data, "check page still served")
+old_id = db.create_check("https://www.tiktok.com/@old/video/1", "https://www.tiktok.com/@old/video/1", "TT")
+db.audit(old_id, "", "tracer:x:1", "web_search", {"query": "q"}, "- result")
+r2 = cl.get(f"/api/check/{old_id}/steps").get_json()
+expect(r2["steps"] == [] and len(r2["unassigned"]) == 1, "older checks without step records still show their research log")
+
 print(f"\nALL {ok} PIPELINE CHECKS PASSED · {calls['n']} scripted Claude calls")
 
 if "--serve" in sys.argv:

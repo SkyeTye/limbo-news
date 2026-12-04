@@ -7,7 +7,19 @@ import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from . import budget, capture, config, db, extract, tracer, web
+from . import budget, capture, config, db, extract, steplog, tracer, web
+
+steplog.define({
+    "daily_limit": ("Within the daily check limit.", "code"),
+    "monthly_budget": ("Within the monthly budget.", "code"),
+    "has_content": ("There is a video, transcript or caption to check.", "code"),
+    "transcript_found": ("A transcript was found or made.", "measured"),
+    "frames_found": ("Frames were captured, so on-screen text can be read.", "measured"),
+    "checkable": ("The video makes a checkable factual claim, not an opinion, joke or prediction.", "model"),
+    "quote_in_text": ("The quote is found word for word in the transcript or caption. On-screen text is checked by eye.", "measured"),
+    "claim_25_words": ("The claim is 25 words or fewer.", "measured"),
+    "no_em_dash": ("No em dashes in the claim.", "measured"),
+})
 
 _q = queue.Queue()
 _current = {"id": None}
@@ -102,17 +114,36 @@ def run_check(check_id):
 
     try:
         db.update_check(check_id, status="running", step="Starting", error="")
-        db.merge_check_data(check_id, version=config.VERSION, models={
-            "extract": config.EXTRACT_MODEL, "trace": config.TRACE_MODEL,
-            "retry": config.RETRY_MODEL if config.OPUS_RETRY else "off"})
-        budget.take_check()
-        budget.ensure_ai()
+        models = {"extract": config.EXTRACT_MODEL, "trace": config.TRACE_MODEL,
+                  "retry": config.RETRY_MODEL if config.OPUS_RETRY else "off"}
+        db.merge_check_data(check_id, version=config.VERSION, models=models)
+
+        # 1 · Intake
+        with steplog.step(check_id, "intake", settings={"version": config.VERSION, "models": models,
+                                                        "daily_limit": config.DAILY_CHECK_LIMIT,
+                                                        "monthly_budget_usd": config.MONTHLY_BUDGET_USD},
+                          inp={"url": check["url"], "via": check.get("via", "")}) as st:
+            for rid, fn in (("daily_limit", budget.take_check), ("monthly_budget", budget.ensure_ai)):
+                try:
+                    fn()
+                except budget.BudgetError as e:
+                    st.rule(rid, False, e.public)
+                    raise
+                st.rule(rid, True)
+            st.out({"platform": check.get("platform", ""), "clean_url": check.get("clean_url", "")})
 
         # 2 · Capture (the transcript is saved as soon as it exists, so the phone can show it)
-        with budget.scope(check_id, "capture"):
+        with budget.scope(check_id, "capture"), steplog.step(
+                check_id, "capture", inp={"url": check["url"]},
+                settings={"max_frames": config.MAX_FRAMES, "max_video_seconds": config.MAX_VIDEO_SECONDS,
+                          "post_lookup": bool(config.scrape_key()), "transcriber": bool(config.groq_key())}) as st:
             packet = capture.capture(check["url"], frames_dir(check_id), progress=step, on_update=early)
+            frames_meta = [{"t": f["t"], "name": f["name"]} for f in packet["frames"]]
+            st.rule("has_content", bool(packet["transcript"] or packet["caption"] or packet["frames"]))
+            st.rule("transcript_found", bool(packet["transcript"]), packet.get("transcript_source") or "")
+            st.rule("frames_found", bool(packet["frames"]), f"{len(packet['frames'])} frames")
+            st.out({**{k: v for k, v in packet.items() if k != "frames"}, "frames": frames_meta})
         warnings += packet["warnings"]
-        frames_meta = [{"t": f["t"], "name": f["name"]} for f in packet["frames"]]
         db.update_check(check_id, creator=packet["creator"], posted_at=packet["posted_at"], caption=packet["caption"],
                         transcript=packet["transcript"], transcript_source=packet["transcript_source"], duration=packet["duration"],
                         title=packet.get("title") or "")
@@ -122,10 +153,17 @@ def run_check(check_id):
 
         # 3 · The one central claim
         step("Finding the central claim")
-        with budget.scope(check_id, "extract"):
-            extracted = extract.extract(packet)
+        content, picked = extract.build_content(packet)
+        with budget.scope(check_id, "extract"), steplog.step(
+                check_id, "find_claim",
+                settings={"model": config.EXTRACT_MODEL, "prompt": steplog.save_prompt("claim finder", extract.SYSTEM),
+                          "frames_sent": len(picked), "frame_cap": extract.EXTRACT_FRAMES, "max_tokens": 1500},
+                inp={"text": content[-1]["text"], "frames": [{"t": f["t"], "name": f.get("name", "")} for f in picked]}) as st:
+            extracted = extract.extract(packet, content)
+            c = extract.central_claim(packet, extracted)
+            _claim_rules(st, extracted, c)
+            st.out({"model_answer": extracted, "claim": c})
         db.update_check(check_id, title=extracted.get("title", "") or packet.get("title", ""))
-        c = extract.central_claim(packet, extracted)
         if not c:
             db.merge_check_data(check_id, no_claim=extracted.get("why_not") or "This video makes no specific factual claim to check.")
             db.merge_check_data(check_id, warnings=warnings)
@@ -151,6 +189,18 @@ def run_check(check_id):
         db.update_check(check_id, status="error", step="", error=str(e)[:400])
     finally:
         budget.finish(check_id)
+
+
+def _claim_rules(st, extracted, c):
+    """Rules for step 3, recorded for testing. Only 'checkable' changes what happens next."""
+    st.rule("checkable", bool(extracted.get("checkable", True)) and bool(c), extracted.get("why_not") or "")
+    if not c:
+        return
+    v = c.get("quote_verified")
+    st.rule("quote_in_text", v, "On-screen text: compare with the frames." if v is None else "")
+    n = len((c.get("claim") or "").split())
+    st.rule("claim_25_words", n <= 25, f"{n} words")
+    st.rule("no_em_dash", "\u2014" not in (c.get("claim") or ""))
 
 
 def _trace_queued(check_id, transcript, step):

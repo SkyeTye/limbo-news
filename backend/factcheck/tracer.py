@@ -10,9 +10,10 @@ Built on PHASE2_SYSTEM in research_pipeline.py, with a structured hop log
 instead of a flat list."""
 import inspect
 import json
+import os
 import re
 
-from . import budget, config, db, llm, web
+from . import budget, config, db, llm, steplog, web
 from ..tools.web_search import web_search
 from .capture import PLATFORM_NAME
 
@@ -110,6 +111,75 @@ TOOLS = [
 ]
 
 
+# ---------- rules, for the step log and audit page ----------
+# Each one is enforced in the code below; the step log records when it passed or refused something.
+steplog.define({
+    "known_tool": ("The tracer can only use the tools it was given.", "code"),
+    "source_was_read": ("A step must use a source the tracer read and saved.", "code"),
+    "hop_limit": ("No more steps than the claim's step limit.", "code"),
+    "no_repeat_source": ("A source can be in the chain only once.", "code"),
+    "passage_5_to_80_words": ("The passage is 5 to 80 words.", "code"),
+    "compare_one_sentence": ("The comparison with the step above is one short sentence.", "code"),
+    "receipt_word_for_word": ("The passage appears word for word in the saved copy of the source.", "code"),
+    "bottom_line_25_words": ("The bottom line is one sentence of 25 words or fewer.", "code"),
+    "origin_needs_primary": ("'Origin found' needs a primary source in the chain.", "code"),
+    "verdict_needs_step": ("Any verdict but 'no origin found' needs at least one step with a receipt.", "code"),
+    "bottom_is_record": ("If the chain ends at an article and reads are left, open the records it draws on first.", "code"),
+    "trace_accepted": ("The finished trace passed every check above.", "code"),
+    "read_budget": ("Page reads stay within the claim's read limit.", "code"),
+    "search_limit": ("Searches stay within the claim's search limit.", "code"),
+    "readable_page": ("The page has readable text (if not, find another copy).", "code"),
+    "verdicts_withheld": ("Fact-check articles: only the links they cite are shown, never their conclusions.", "code"),
+    "factcheck_leads_once": ("Fact-check leads are fetched once per claim.", "code"),
+    "finished": ("The tracer finished within its turn limit.", "code"),
+    "first_trace_finished": ("Retry if the first trace did not finish.", "code"),
+    "ending_not_stopped": ("Retry if the first trace stopped or hit a dead end.", "code"),
+    "confidence_not_low": ("Retry if the first trace's confidence is low.", "code"),
+    "chain_ends_at_record": ("Retry if the chain ends at an article, not a record.", "code"),
+    "trace_finished": ("The result comes from a finished trace (the retry's, when there was one).", "code"),
+})
+
+# (tool, start of the result) -> (rule id, passed). The first match wins.
+_EVENT_RULES = [
+    ("record_hop", "REJECTED: unknown source_id", "source_was_read", False),
+    ("record_hop", "REJECTED: hop limit", "hop_limit", False),
+    ("record_hop", "REJECTED: this source is already", "no_repeat_source", False),
+    ("record_hop", "REJECTED: the passage must be", "passage_5_to_80_words", False),
+    ("record_hop", "REJECTED: keep compare", "compare_one_sentence", False),
+    ("record_hop", "REJECTED by the receipt check", "receipt_word_for_word", False),
+    ("record_hop", "Recorded as hop", "receipt_word_for_word", True),
+    ("complete_trace", "REJECTED: bottom_line", "bottom_line_25_words", False),
+    ("complete_trace", "REJECTED: ending 'origin_found'", "origin_needs_primary", False),
+    ("complete_trace", "REJECTED: a verdict other than", "verdict_needs_step", False),
+    ("complete_trace", "NOT YET: the bottom of your chain", "bottom_is_record", False),
+    ("read_source", "BUDGET:", "read_budget", False),
+    ("archive_lookup", "BUDGET:", "read_budget", False),
+    ("web_search", "Search limit reached", "search_limit", False),
+    ("factcheck_leads", "Already done", "factcheck_leads_once", False),
+]
+
+
+def event_rules(name, result, done):
+    """The rules one tool call ran into: [(rule id, passed, detail)]."""
+    text = str(result or "").lstrip()
+    if text.startswith("("):  # a note about ignored fields comes first
+        text = text.split("\n", 1)[-1]
+    if name == "complete_trace" and done is not None:
+        return [("trace_accepted", True, "")]
+    if not hasattr(Trace, "t_" + name):
+        return [("known_tool", False, f"Called '{name}'.")]
+    out = []
+    for tool, start, rid, ok in _EVENT_RULES:
+        if tool == name and text.startswith(start):
+            out.append((rid, ok, "" if ok else text[:300]))
+            break
+    if name in ("read_source", "archive_lookup") and "WARNING: this page has almost no readable text" in text:
+        out.append(("readable_page", False, "Almost no readable text on this page."))
+    if name == "factcheck_leads" and not out:
+        out.append(("verdicts_withheld", True, ""))
+    return out
+
+
 # ---------- the receipt check ----------
 
 def passage_pattern(passage):
@@ -190,7 +260,17 @@ class Trace:
 
     # -- helpers --
     def _log(self, tool, inp, result):
-        db.audit(self.check["id"], self.claim["id"], f"tracer:{self.model}:{self.attempt}", tool, inp, result)
+        return db.audit(self.check["id"], self.claim["id"], f"tracer:{self.model}:{self.attempt}", tool, inp, result,
+                        step_id=steplog.current_id())
+
+    def on_response(self, turn, resp):
+        """Log each model reply: what it said between tool calls, which tools it called, and its tokens."""
+        said = "\n\n".join(b.text for b in resp.content if getattr(b, "type", "") == "text" and (b.text or "").strip())
+        calls = [b.name for b in resp.content if getattr(b, "type", "") == "tool_use"]
+        u = getattr(resp, "usage", None)
+        usage = dict(zip(("input", "output", "cache_write", "cache_read"), budget._tokens(u))) if u is not None else {}
+        self._log("model_turn", {"turn": turn + 1, "tools_called": calls, "stop_reason": getattr(resp, "stop_reason", ""),
+                                 "usage": usage}, said)
 
     def _progress(self, action, kind="note"):
         """Live activity for the phone: the building step shows what the tracer is doing right now."""
@@ -222,7 +302,9 @@ class Trace:
     def handle(self, name, inp):
         fn = getattr(self, "t_" + name, None)
         if fn is None:
-            return f"ERROR: there is no tool called {name}.", None
+            result = f"ERROR: there is no tool called {name}."
+            self._record_rules(name, result, None, self._log(name, inp, result))
+            return result, None
         args, note = coerce_args(fn, name, inp or {})
         try:
             result, done = fn(**args)
@@ -230,8 +312,19 @@ class Trace:
             result, done = f"ERROR: bad arguments ({e}). Check the tool's fields and try again.", None
         if note and done is None:
             result = f"({note})\n{result}"
-        self._log(name, inp, result if done is None else json.dumps(done)[:1500])
+        aid = self._log(name, inp, result if done is None else json.dumps(done))
+        self._record_rules(name, result, done, aid)
         return result, done
+
+    def _record_rules(self, name, result, done, audit_id):
+        st = steplog.current()
+        if not st:
+            return
+        try:
+            for rid, ok, detail in event_rules(name, result, done):
+                st.rule(rid, ok, detail, audit_id=audit_id)
+        except Exception as e:
+            print("[tracer] rule log failed:", e)
 
     def t_search_library(self, query):
         sources = db.search_sources(query, 8)
@@ -256,6 +349,8 @@ class Trace:
         if self.searches > self.read_limit + 6:
             return "Search limit reached for this claim. Work with what you have.", None
         res = web_search(query, min(int(max_results or 6), 10))
+        db.save_search(self.check["id"], query, res, engine="brave" if os.environ.get("BRAVE_SEARCH_API_KEY") else "ddg",
+                       step_id=steplog.current_id())  # frozen, so this step can be replayed on what it saw
         self._progress(f"Searching: {query}", "search")
         lines = []
         for r in res:
@@ -270,6 +365,8 @@ class Trace:
             return "Already done for this claim.", None
         self.factchecks_done = True
         found, leads = web.factcheck_leads(query)
+        db.save_search(self.check["id"], query, {"found": found, "leads": leads}, engine="factcheck_leads",
+                       step_id=steplog.current_id())
         prev = (db.get_claim(self.claim["id"]) or {}).get("data", {}).get("factchecks") or []
         merged = prev + [f for f in found if not any(p.get("url") == f.get("url") for p in prev)]
         db.merge_claim_data(self.claim["id"], factchecks=merged)  # kept for the second-opinions stage, not shown to you
@@ -469,6 +566,13 @@ def _prior_chain(claim_id):
     return "\n".join(out) or "(no hops recorded)"
 
 
+def chain_summary(claim_id):
+    """The chain as the step log keeps it: enough to read and compare, without page texts."""
+    keys = ("id", "position", "attempt", "kind", "source_type", "source_name", "title", "url", "source_id", "passage",
+            "paraphrase", "compare", "mutation", "cites")
+    return [{k: h.get(k) for k in keys} for h in db.chain_for(claim_id)]
+
+
 def bottom_is_article(claim_id):
     """True when the chain ends at an article rather than a record (Diagram 2: triggers the retry)."""
     hops = db.hops_for(claim_id)
@@ -485,13 +589,36 @@ def trace_claim(check, claim, transcript, central):
     def run(model, hops, reads, attempt, prior=None):
         t = Trace(check, claim, ctx, hops, reads, model, attempt)
         max_turns = reads * 2 + hops + 10
-        return llm.run_agent(model, SYSTEM, _prompt(check, claim, ctx, prior), TOOLS, t.handle, "complete_trace", max_turns=max_turns)
+        prompt = _prompt(check, claim, ctx, prior)
+        settings = {"model": model, "prompt": steplog.save_prompt("tracer", SYSTEM),
+                    "tools": steplog.save_prompt("tracer tools", json.dumps(TOOLS, sort_keys=True)),
+                    "hop_limit": hops, "read_limit": reads, "search_limit": reads + 6, "max_turns": max_turns,
+                    "nudge_at": 6, "max_tokens": 6000, "central": central}
+        with steplog.step(check["id"], "trace", claim_id=claim["id"], attempt=attempt, settings=settings,
+                          inp={"prompt": prompt}) as st:
+            result = llm.run_agent(model, SYSTEM, prompt, TOOLS, t.handle, "complete_trace", max_turns=max_turns,
+                                   on_response=t.on_response)
+            st.rule("finished", result is not None, "" if result is not None else f"No finish after {max_turns} turns.")
+            st.out({"result": result, "chain": chain_summary(claim["id"]), "reads": t.reads, "searches": t.searches,
+                    "pushed_back": t.pushed_back})
+        return result
 
     with budget.scope(check["id"], "trace"):
         result = run(config.TRACE_MODEL, hop_limit, read_limit, 1)
     attempts = [{"model": config.TRACE_MODEL, "result": result}]
-    bad = (result is None or result.get("ending") in ("stopped", "dead_end") or result.get("confidence") == "low"
-           or bottom_is_article(claim["id"]))
+    ending_bad = result is None or result.get("ending") in ("stopped", "dead_end")
+    low = result is not None and result.get("confidence") == "low"
+    article_bottom = bottom_is_article(claim["id"])
+    bad = ending_bad or low or article_bottom
+    with steplog.step(check["id"], "decide_retry", claim_id=claim["id"],
+                      settings={"retry_model": config.RETRY_MODEL, "retry_on": config.OPUS_RETRY, "central": central},
+                      inp={"result": result}) as st:
+        st.rule("first_trace_finished", result is not None)
+        st.rule("ending_not_stopped", None if result is None else not ending_bad, (result or {}).get("ending", ""))
+        st.rule("confidence_not_low", None if result is None else not low, (result or {}).get("confidence", ""))
+        st.rule("chain_ends_at_record", not article_bottom)
+        st.out({"retry": bool(central and bad and config.OPUS_RETRY), "bad": bad, "central": central,
+                "retry_on": config.OPUS_RETRY})
     if central and bad and config.OPUS_RETRY:
         db.update_claim(claim["id"], model=config.RETRY_MODEL)
         db.merge_claim_data(claim["id"], retrying=True)
@@ -500,14 +627,20 @@ def trace_claim(check, claim, transcript, central):
         attempts.append({"model": config.RETRY_MODEL, "result": retry})
         if retry is not None:
             result = retry
-    if result is None:
-        result = {"ending": "stopped", "verdict": "no_origin_found", "confidence": "low",
-                  "bottom_line": "The trace ran out of steps before it could finish. The partial chain is shown below.",
-                  "video_vs_origin": "", "mutations": [], "unknowns": ["Where this claim started."]}
-    status = "stopped" if result["ending"] == "stopped" else "done"
-    db.update_claim(claim["id"], status=status, ending=result["ending"], verdict=result["verdict"],
-                    confidence=result["confidence"], bottom_line=result["bottom_line"])
-    db.merge_claim_data(claim["id"], video_vs_origin=result.get("video_vs_origin", ""), mutations=result.get("mutations", []),
-                        unknowns=result.get("unknowns", []), attempts=[{"model": a["model"], "ending": (a["result"] or {}).get("ending", "unfinished")} for a in attempts],
-                        retrying=False)
+    used = "retry" if len(attempts) > 1 and attempts[1]["result"] is not None else "first"
+    with steplog.step(check["id"], "result", claim_id=claim["id"],
+                      inp={"attempts": [{"model": a["model"], "result": a["result"]} for a in attempts]}) as st:
+        if result is None:
+            used = "fallback"
+            result = {"ending": "stopped", "verdict": "no_origin_found", "confidence": "low",
+                      "bottom_line": "The trace ran out of steps before it could finish. The partial chain is shown below.",
+                      "video_vs_origin": "", "mutations": [], "unknowns": ["Where this claim started."]}
+        status = "stopped" if result["ending"] == "stopped" else "done"
+        db.update_claim(claim["id"], status=status, ending=result["ending"], verdict=result["verdict"],
+                        confidence=result["confidence"], bottom_line=result["bottom_line"])
+        db.merge_claim_data(claim["id"], video_vs_origin=result.get("video_vs_origin", ""), mutations=result.get("mutations", []),
+                            unknowns=result.get("unknowns", []), attempts=[{"model": a["model"], "ending": (a["result"] or {}).get("ending", "unfinished")} for a in attempts],
+                            retrying=False)
+        st.rule("trace_finished", used != "fallback", "No attempt finished, so the partial chain is shown as stopped." if used == "fallback" else "")
+        st.out({"used": used, "status": status, "result": result, "chain": chain_summary(claim["id"])})
     return result

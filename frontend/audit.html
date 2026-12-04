@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Audit</title>
+  <style>
+    :root {
+      --bg: #0E0D12; --panel: #17151D; --panel-2: #1D1A25; --line: #2A2733; --sel: #241F3B; --mark: #2A1F3F;
+      --ink: #ECEAE6; --ink-2: #A9A6B2; --ink-3: #6F6B7A;
+      --pass: #7FD1A8; --fail: #FF9C9C; --warn: #FFD4A8; --accent: #C9B3FF; --accent-2: #A47CFF;
+      --sans: "Inter Tight", system-ui, -apple-system, "Segoe UI", sans-serif;
+      --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
+    a { color: var(--accent); } a:hover { color: var(--ink); }
+    button { font: inherit; color: inherit; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+    button:hover { border-color: var(--accent-2); }
+    select { font: inherit; color: var(--ink); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; max-width: 100%; }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--ink-2); } .dim { color: var(--ink-3); }
+    .label { font: 600 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+
+    .app { display: grid; grid-template-rows: auto 1fr; height: 100vh; }
+    header.top { display: flex; gap: 24px; align-items: flex-end; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+    header.top h1 { margin: 6px 0 4px; font-size: 20px; font-weight: 600; }
+    header.top .totals { display: flex; gap: 18px; font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
+    header.top .totals b { color: var(--ink); font-weight: 500; }
+    .cols { display: grid; grid-template-columns: 340px minmax(0, 1fr) 0; min-height: 0; }
+    .cols.comparing { grid-template-columns: 340px minmax(0, 1fr) 360px; }
+    .col { overflow: auto; min-height: 0; }
+    .tree { border-right: 1px solid var(--line); padding: 12px 0 40px; }
+    .inspector { padding: 20px 28px 60px; }
+    .compare { border-left: 1px solid var(--line); padding: 16px; background: var(--panel); }
+
+    .stage { padding: 14px 16px 6px; }
+    .stage .note { font-size: 11px; color: var(--ink-3); margin-top: 4px; }
+    .node { display: flex; gap: 8px; align-items: baseline; padding: 5px 16px; cursor: pointer; border-left: 2px solid transparent; }
+    .node:hover { background: var(--panel); }
+    .node.sel { background: var(--sel); border-left-color: var(--accent-2); }
+    .node .ic { width: 14px; flex: none; text-align: center; font-family: var(--mono); font-size: 12px; }
+    .node .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .node .meta { font: 11px var(--mono); color: var(--ink-3); flex: none; }
+    .node.step .nm { font-weight: 600; }
+    .node.ev { padding-left: 38px; font-size: 13px; color: var(--ink-2); }
+    .node.ev.sel { color: var(--ink); }
+    .flag { font: 11px var(--mono); color: var(--warn); }
+    .ok { color: var(--pass); } .bad { color: var(--fail); } .warn { color: var(--warn); } .run { color: var(--accent); }
+
+    .crumbs { font: 600 11px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+    .inspector h2 { font-size: 22px; font-weight: 600; margin: 8px 0 6px; }
+    .what { color: var(--ink-2); margin: 0 0 14px; max-width: 70ch; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+    .chip { font: 12px var(--mono); color: var(--ink-2); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; }
+    .chip b { color: var(--ink); font-weight: 500; }
+    button.chip { cursor: pointer; } button.chip:hover { border-color: var(--accent-2); }
+    section.box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 14px 0; }
+    section.box > .label { margin-bottom: 10px; display: block; }
+    .err { border-color: #5a2a2a; }
+
+    dl.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; }
+    dl.kv dt { color: var(--ink-3); font: 12px/1.6 var(--mono); }
+    dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+    pre { margin: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+    .long { max-height: 260px; overflow: hidden; position: relative; }
+    .long.open { max-height: none; }
+    .more { margin-top: 6px; font-size: 12px; padding: 3px 8px; }
+    ol.list, ul.list { margin: 0; padding-left: 20px; } ol.list > li, ul.list > li { margin: 6px 0; }
+    .nil { color: var(--ink-3); font-style: italic; }
+
+    .rule { display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); }
+    .rule:first-of-type { border-top: 0; }
+    .tag { font: 600 11px var(--mono); letter-spacing: .06em; }
+    .tag.pass { color: var(--pass); } .tag.fail { color: var(--fail); } .tag.na { color: var(--ink-3); }
+    .rule .by { font: 11px var(--mono); color: var(--ink-3); }
+    .rule .det { grid-column: 2 / 4; font-size: 12px; color: var(--ink-2); }
+
+    .hop { border-left: 2px solid var(--line); padding: 2px 0 2px 12px; margin: 10px 0; }
+    .hop .src { font-weight: 600; }
+    .quote { color: var(--ink); background: var(--mark); border-radius: 6px; padding: 6px 9px; margin: 6px 0; display: block; }
+    .frames { display: flex; flex-wrap: wrap; gap: 8px; }
+    .frames figure { margin: 0; width: 96px; }
+    .frames img { width: 96px; border-radius: 6px; display: block; background: var(--panel-2); }
+    .frames figcaption { font: 11px var(--mono); color: var(--ink-3); text-align: center; }
+    .results li { margin: 8px 0; } .results .u { font: 11px var(--mono); color: var(--ink-3); overflow-wrap: anywhere; }
+
+    .nav { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+    .banner { margin: 12px 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink-2); font-size: 13px; }
+
+    table.cmp { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
+    table.cmp th, table.cmp td { text-align: left; vertical-align: top; padding: 6px 4px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+    table.cmp th, table.cmp thead td:first-child { color: var(--ink-3); font: 11px var(--mono); width: 27%; }
+    table.cmp td.diff { color: var(--warn); }
+    table.cmp thead td { font: 600 11px var(--mono); color: var(--ink-3); border-top: 0; }
+
+    .modal { position: fixed; inset: 0; background: rgba(8, 7, 12, .78); display: none; padding: 40px; z-index: 10; }
+    .modal.on { display: block; }
+    .modal .sheet { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; max-width: 900px; margin: 0 auto; max-height: 100%; display: flex; flex-direction: column; }
+    .modal .head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+    .modal .body { overflow: auto; padding: 16px; }
+    .center { padding: 60px 20px; text-align: center; color: var(--ink-2); }
+    @media (max-width: 900px) {
+      .cols, .cols.comparing { grid-template-columns: minmax(0, 1fr); }
+      header.top { flex-direction: column; align-items: stretch; gap: 12px; }
+      header.top > div:last-child { align-items: flex-start !important; }
+      header.top > div:last-child > div:last-child { flex-wrap: wrap; }
+      .inspector { padding: 16px; }
+      .tree { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
+      .compare { border-left: 0; border-top: 1px solid var(--line); }
+      .app { height: auto; }
+    }
+  </style>
+</head>
+<body>
+<div class="app" id="app"><div class="center">Loading…</div></div>
+<div class="modal" id="modal"><div class="sheet"><div class="head"><span class="label" id="mtitle"></span><button id="mclose">Close</button></div><div class="body"><pre id="mbody"></pre></div></div></div>
+<script>
+(() => {
+  "use strict";
+  const cid = decodeURIComponent(location.pathname.replace(/\/+$/, "").split("/").pop());
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u || ""; } };
+  const usd = (n) => (n == null || isNaN(n)) ? "n/a" : !Number(n) ? "$0" : "$" + Number(n).toFixed(Number(n) < 0.01 ? 4 : Number(n) < 1 ? 3 : 2);
+  const dur = (ms) => { if (ms == null) return "n/a"; const s = ms / 1000; if (s < 60) return s.toFixed(1) + " s"; const m = Math.floor(s / 60); return `${m} m ${String(Math.round(s - m * 60)).padStart(2, "0")} s`; };
+  const num = (n) => Number(n || 0).toLocaleString();
+  const when = (s) => { const d = new Date(s); return isNaN(d) ? (s || "") : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
+  const parse = (t) => { if (t == null || typeof t !== "string") return t; try { return JSON.parse(t); } catch { return t; } };
+
+  // What each step is, in plain words. v0.7 steps are listed so the page keeps working when they land.
+  const STEP = {
+    intake: { label: "Intake", stage: "Claim", what: "Checks the daily limit and the budget before anything is paid for." },
+    capture: { label: "Capture", stage: "Claim", what: "Fetches the post, the transcript, the caption and still frames." },
+    find_claim: { label: "Find the claim", stage: "Claim", what: "Finds the one central, checkable claim. It does not judge if it's true." },
+    plan: { label: "Plan blind", stage: "Claim", what: "Lists what would settle the claim, before any search." },
+    trace: { label: "Trace", stage: "Who said it", what: "Follows the claim from the video back to where it started, one receipt at a time." },
+    decide_retry: { label: "Retry?", stage: "Who said it", what: "Checks how the first trace ended. Any rule that fails here starts the retry." },
+    result: { label: "Result", stage: "Who said it", what: "Saves the final answer. When there was a retry, its answer replaces the first." },
+    confirm_origin: { label: "Confirm the origin", stage: "Who said it", what: "Runs the four origin tests." },
+    gather_docs: { label: "Gather the documents", stage: "Is it true", what: "Finds the documents that would settle each part." },
+    settle: { label: "Settle each part", stage: "Is it true", what: "Settles each part from the documents' own words." },
+    point: { label: "Back to the point", stage: "Answer", what: "Brings back the creator's broader point without overriding the parts." },
+    write: { label: "Write the finding", stage: "Answer", what: "Writes the headline and the parts." },
+    final_checks: { label: "Final checks", stage: "Answer", what: "Checks the finding against every rule before it is shown." },
+    _loose: { label: "Other tool calls", stage: "Other", what: "Tool calls that were not logged under a step." },
+    _log: { label: "Research log", stage: "Research log", what: "Every tool call this check made, in order. It ran before step records existed, so there are no steps or rules." },
+  };
+  const STAGE_NOTE = { "Who said it": "In 0.6.1 one tracer answers both who said it and whether it's true." };
+  const stepLabel = (s) => (STEP[s.name] || { label: s.name }).label + (s.name === "trace" && s.attempt > 1 ? ", retry" : "");
+
+  const FAIL_TITLE = {
+    receipt_word_for_word: "A passage was rejected by the receipt check",
+    passage_5_to_80_words: "A passage was rejected for its length",
+    no_repeat_source: "A source was proposed twice",
+    hop_limit: "A step was refused: step limit reached",
+    source_was_read: "A step was refused: source not read yet",
+    compare_one_sentence: "A step was refused: comparison too long",
+    bottom_line_25_words: "Finish refused: bottom line too long",
+    origin_needs_primary: "Finish refused: 'origin found' without a primary source",
+    verdict_needs_step: "Finish refused: no step with a receipt",
+    bottom_is_record: "Pushed back: the chain ends at an article",
+    read_budget: "Read refused: no reads left",
+    search_limit: "Search refused: search limit reached",
+    readable_page: "Read a page with almost no readable text",
+    known_tool: "Called a tool that doesn't exist",
+    factcheck_leads_once: "Asked for fact-check leads twice",
+  };
+
+  let D = null, nodes = [], selKey = location.hash.slice(1) || "", open = new Set(), other = null, otherId = "", timer = null;
+  let allTurns = localStorage.getItem("audit.allTurns") === "1";
+  const shown = (e) => allTurns || e.tool !== "model_turn" || (e.result || "").trim();
+
+  async function getJSON(path) {
+    const r = await fetch(path, { credentials: "same-origin" });
+    if (r.status === 401) throw Object.assign(new Error("auth"), { auth: true });
+    if (!r.ok) throw new Error(`Error ${r.status}`);
+    return r.json();
+  }
+
+  async function load() {
+    try { D = await getJSON(`/api/check/${encodeURIComponent(cid)}/steps`); }
+    catch (e) {
+      $("app").innerHTML = e.auth ? `<div class="center">Sign in first. <a href="/check">Open Fact Check</a>, sign in, then reload this page.</div>`
+        : `<div class="center">Couldn't load this check. ${esc(e.message)}</div>`;
+      return;
+    }
+    build(); render();
+    clearTimeout(timer);
+    if (["queued", "running"].includes(D.check.status)) timer = setTimeout(load, 4000);
+  }
+
+  // ---------- model ----------
+  function build() {
+    const steps = D.steps.slice();
+    steps.forEach((s) => { if (s.all) s.events = s.all; });
+    if (!steps.length && D.unassigned.length) steps.push({ id: "log", name: "_log", attempt: 1, status: "done", rules: [], events: D.unassigned, settings: {}, synthetic: true });
+    else if (D.unassigned.length) steps.push({ id: "loose", name: "_loose", attempt: 1, status: "done", rules: [], events: D.unassigned, settings: {}, synthetic: true });
+    D.view = steps;
+    nodes = [];
+    steps.forEach((s, i) => {
+      s.n = i + 1;
+      s.all = s.events;
+      s.all.forEach((e) => { e.inp = parse(e.input); e.rules = (s.rules || []).filter((r) => r.audit_id === e.id); });
+      s.events = s.all.filter(shown);
+      s.events.forEach((e, k) => { e.k = k + 1; });
+      s.flagged = (s.rules || []).filter((r) => r.ok === false).length;
+      nodes.push({ key: "s" + s.id, step: s });
+      s.events.forEach((e) => nodes.push({ key: "e" + e.id, step: s, ev: e }));
+    });
+    if (!nodes.find((n) => n.key === selKey)) selKey = nodes.length ? nodes[0].key : "";
+    const cur = nodes.find((n) => n.key === selKey);
+    if (cur) open.add(cur.step.id);
+  }
+
+  function stepIcon(s) {
+    if (s.status === "running") return `<span class="ic run">…</span>`;
+    if (s.status === "failed") return `<span class="ic bad">✕</span>`;
+    if (s.flagged) return `<span class="ic warn">!</span>`;
+    return `<span class="ic ok">${s.synthetic ? "·" : "✓"}</span>`;
+  }
+  function evIcon(e) {
+    const bad = e.rules.filter((r) => r.ok === false);
+    if (bad.length) { const soft = bad.every((r) => r.id === "readable_page" || r.id === "bottom_is_record"); return `<span class="ic ${soft ? "warn" : "bad"}">${soft ? "!" : "✕"}</span>`; }
+    if (e.rules.some((r) => r.ok === true)) return `<span class="ic ok">✓</span>`;
+    return `<span class="ic dim">·</span>`;
+  }
+  function evTitle(e) {
+    const i = e.inp || {};
+    const failed = e.rules.find((r) => r.ok === false);
+    if (failed && FAIL_TITLE[failed.id]) return FAIL_TITLE[failed.id];
+    switch (e.tool) {
+      case "model_turn": { const said = (e.result || "").trim(); const t = (i.tools_called || []).join(", "); return said ? `Thinking: ${said.slice(0, 90)}` : `Turn ${i.turn || ""}: called ${t || "nothing"}`; }
+      case "search_library": return `Library search: "${i.query || ""}"`;
+      case "web_search": return `Web search: "${i.query || ""}"`;
+      case "factcheck_leads": return `Fact-check leads: "${i.query || ""}"`;
+      case "read_source": return `Read ${host(i.url)}${i.offset ? ` from ${i.offset}` : ""}`;
+      case "find_in_source": return `Find in page: ${[].concat(i.terms || []).join(", ")}`;
+      case "archive_lookup": return `Archive copy of ${host(i.url)}`;
+      case "record_hop": { const m = /Recorded as hop (\d+)/.exec(e.result || ""); return m ? `Passage recorded as step ${m[1]}: ${i.source_name || ""}` : `Passage tried: ${i.source_name || ""}`; }
+      case "complete_trace": return e.rules.some((r) => r.id === "trace_accepted") ? `Trace finished: ${(i.verdict || "").replace(/_/g, " ")}, ${i.confidence || ""} confidence` : "Tried to finish";
+      default: return e.tool;
+    }
+  }
+
+  // ---------- generic value view ----------
+  let longId = 0;
+  function long(text) {
+    const id = "L" + (++longId);
+    const big = text.length > 1200 || (text.match(/\n/g) || []).length > 14;
+    return `<pre id="${id}" class="${big ? "long" : ""}">${esc(text)}</pre>${big ? `<button class="more" data-long="${id}">Show all (${num(text.length)} characters)</button>` : ""}`;
+  }
+  function val(v, key) {
+    if (v == null || v === "") return `<span class="nil">none</span>`;
+    if (typeof v === "boolean") return v ? "yes" : "no";
+    if (typeof v === "number") return `<span class="mono">${esc(v)}</span>`;
+    if (typeof v === "string") return v.length > 160 || v.includes("\n") ? long(v) : esc(v);
+    if (Array.isArray(v)) {
+      if (!v.length) return `<span class="nil">none</span>`;
+      if (key === "chain") return chain(v);
+      if (key === "frames" && v[0] && v[0].name) return frames(v);
+      if (v.every((x) => x == null || typeof x !== "object")) return esc(v.join(", "));
+      return `<ol class="list">${v.map((x) => `<li>${val(x)}</li>`).join("")}</ol>`;
+    }
+    if (typeof v === "object") {
+      if (v.truncated && v.head) return `<p class="dim">Cut to the first ${num(v.head.length)} of ${num(v.chars)} characters.</p>` + long(v.head);
+      const keys = Object.keys(v);
+      if (!keys.length) return `<span class="nil">none</span>`;
+      return `<dl class="kv">${keys.map((k) => `<dt>${esc(k.replace(/_/g, " "))}</dt><dd>${val(v[k], k)}</dd>`).join("")}</dl>`;
+    }
+    return esc(String(v));
+  }
+  function chain(hops) {
+    return hops.map((h) => `<div class="hop"><div><span class="mono dim">${esc(h.position)}.</span> <span class="src">${esc(h.source_name || h.title || host(h.url))}</span>
+      <span class="dim"> · ${esc(h.kind || "")}${h.source_type ? " · " + esc(h.source_type) : ""}${h.attempt > 1 ? " · from the retry" : ""}</span></div>
+      ${h.passage ? `<span class="quote">“${esc(h.passage)}”</span>` : ""}
+      ${h.compare ? `<div class="muted">${esc(h.compare)}${h.mutation && h.mutation !== "none" ? ` <span class="flag">${esc(h.mutation.replace(/_/g, " "))}</span>` : ""}</div>` : ""}
+      ${h.url ? `<div class="dim mono" style="font-size:11px"><a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc(h.url)}</a></div>` : ""}</div>`).join("");
+  }
+  function frames(list) {
+    return `<div class="frames">${list.map((f) => `<figure><a href="/api/check/${encodeURIComponent(cid)}/frames/${encodeURIComponent(f.name)}" target="_blank"><img loading="lazy" alt="Frame at ${esc(f.t)} s" src="/api/check/${encodeURIComponent(cid)}/frames/${encodeURIComponent(f.name)}"></a><figcaption>${esc(Math.floor(f.t / 60))}:${String(Math.floor(f.t % 60)).padStart(2, "0")}</figcaption></figure>`).join("")}</div>`;
+  }
+  function rulesView(list, aggregate) {
+    if (!list || !list.length) return `<p class="dim">No rules checked here.</p>`;
+    let rows = list;
+    if (aggregate) {
+      const g = new Map();
+      list.forEach((r) => { const x = g.get(r.id) || { id: r.id, by: r.by, pass: 0, fail: 0, na: 0, details: [] }; x[r.ok === true ? "pass" : r.ok === false ? "fail" : "na"]++; if (r.detail) x.details.push(r.detail); g.set(r.id, x); });
+      rows = [...g.values()].map((x) => ({ id: x.id, by: x.by, ok: x.fail ? false : x.pass ? true : null, counts: x, detail: x.details.length === 1 ? x.details[0] : x.fail > 1 ? `${x.fail} times` : x.details[0] || "" }));
+    }
+    return rows.map((r) => {
+      const tag = r.ok === true ? "pass" : r.ok === false ? "fail" : "na";
+      const word = r.ok === true ? "PASS" : r.ok === false ? "FAIL" : "N/A";
+      const c = r.counts && r.counts.pass + r.counts.fail + r.counts.na > 1 ? ` <span class="dim mono">${r.counts.pass} pass · ${r.counts.fail} fail</span>` : "";
+      const text = (D.rules[r.id] || {}).text || r.id;
+      return `<div class="rule"><span class="tag ${tag}">${word}</span><span>${esc(text)}${c}</span><span class="by">${esc(r.by || "")}</span>${r.detail ? `<span class="det">${esc(r.detail)}</span>` : ""}</div>`;
+    }).join("");
+  }
+  const box = (label, html, cls = "") => `<section class="box ${cls}"><span class="label">${esc(label)}</span>${html}</section>`;
+
+  // ---------- render ----------
+  function render() {
+    const c = D.check, cost = (c.cost || {}).usd;
+    const real = D.steps;
+    const ms = real.reduce((a, s) => a + (s.ms || 0), 0);
+    const others = D.others.filter((o) => !o.this);
+    $("app").innerHTML = `
+      <header class="top">
+        <div style="min-width:0">
+          <div class="label">Audit · <a href="/check/${encodeURIComponent(cid)}">back to the check</a></div>
+          <h1>${esc(c.title || (c.claims[0] || {}).claim || c.url || "Untitled check")}</h1>
+          <div class="muted" style="font-size:13px">${esc(c.creator || host(c.url))} · ${esc(when(c.created_at))} · version ${esc(c.version || "n/a")} · ${esc(c.status)}${c.error ? ` · <span class="bad">${esc(c.error)}</span>` : ""}</div>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:10px">
+          <div class="totals"><span>Steps <b>${real.length}</b></span><span>Cost <b>${usd(cost)}</b></span><span>Time <b>${real.length ? dur(ms) : "n/a"}</b></span></div>
+          <div style="display:flex;gap:14px;align-items:center"><label class="muted" style="font-size:12px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="turns" ${allTurns ? "checked" : ""}>Show every model turn</label><span class="label">Compare with</span>
+            <select id="cmpsel"><option value="">Nothing</option>${others.map((o) => `<option value="${esc(o.id)}" ${o.id === otherId ? "selected" : ""}>${esc(when(o.created_at))} · ${esc(o.version || "?")} · ${esc(o.status)} · ${usd(o.usd)}</option>`).join("")}</select></div>
+        </div>
+      </header>
+      <div class="cols ${otherId ? "comparing" : ""}" id="cols">
+        <nav class="col tree" id="tree"></nav>
+        <main class="col inspector" id="insp"></main>
+        <aside class="col compare" id="cmp"></aside>
+      </div>`;
+    $("cmpsel").onchange = (e) => pickOther(e.target.value);
+    $("turns").onchange = (e) => { allTurns = e.target.checked; localStorage.setItem("audit.allTurns", allTurns ? "1" : "0"); build(); render(); };
+    renderTree(); renderInspector(); renderCompare();
+  }
+
+  function renderTree() {
+    const t = $("tree");
+    if (!D.view.length) { t.innerHTML = `<div class="banner">No steps or tool calls recorded for this check yet.</div>`; return; }
+    let html = D.steps.length ? "" : `<div class="banner">This check ran before step records existed, so it shows the research log only. New checks show every step and its rules.</div>`;
+    let stage = null;
+    D.view.forEach((s) => {
+      const st = (STEP[s.name] || { stage: "Other" }).stage;
+      if (st !== stage) { stage = st; html += `<div class="stage"><div class="label">${esc(st)}</div>${STAGE_NOTE[st] && D.steps.length ? `<div class="note">${esc(STAGE_NOTE[st])}</div>` : ""}</div>`; }
+      const isOpen = open.has(s.id);
+      html += `<div class="node step ${selKey === "s" + s.id ? "sel" : ""}" data-key="s${s.id}">${stepIcon(s)}<span class="nm">${esc(stepLabel(s))}</span>
+        <span class="meta">${s.flagged ? `<span class="flag">${s.flagged} flagged</span> · ` : ""}${s.synthetic ? `${s.events.length} calls` : `${usd(s.usd)} · ${dur(s.ms)}`}${s.events.length ? ` ${isOpen ? "▾" : "▸"}` : ""}</span></div>`;
+      if (isOpen) s.events.forEach((e) => { html += `<div class="node ev ${selKey === "e" + e.id ? "sel" : ""}" data-key="e${e.id}">${evIcon(e)}<span class="nm">${esc(evTitle(e))}</span></div>`; });
+    });
+    t.innerHTML = html;
+    t.querySelectorAll(".node").forEach((n) => n.onclick = () => {
+      const k = n.dataset.key, node = nodes.find((x) => x.key === k);
+      if (!node) return;
+      if (!node.ev) { if (selKey === k && open.has(node.step.id)) open.delete(node.step.id); else open.add(node.step.id); }
+      select(k, false);
+    });
+    const sel = t.querySelector(".sel"); if (sel) sel.scrollIntoView({ block: "nearest" });
+  }
+
+  function select(k, scroll = true) {
+    selKey = k;
+    const node = nodes.find((x) => x.key === k);
+    if (node) open.add(node.step.id);
+    history.replaceState(null, "", "#" + k);
+    renderTree(); renderInspector(); renderCompare();
+    if (scroll) $("insp").scrollTop = 0;
+  }
+  function move(d) {
+    const i = nodes.findIndex((x) => x.key === selKey);
+    const j = Math.max(0, Math.min(nodes.length - 1, i + d));
+    if (j !== i) select(nodes[j].key);
+  }
+
+  function settingsView(s) {
+    const set = s.settings || {};
+    const chips = [];
+    if (set.model) chips.push(`<span class="chip">Model <b>${esc(set.model)}</b></span>`);
+    ["prompt", "tools"].forEach((k) => { if (set[k]) { const p = D.prompts[set[k]]; chips.push(`<button class="chip" data-prompt="${esc(set[k])}">${k === "prompt" ? "Prompt" : "Tools"} <b>${esc((p && p.name) || k)} v${esc(set[k])}</b></button>`); } });
+    if (!s.synthetic) {
+      chips.push(`<span class="chip">Tokens <b>${num(s.input_tokens)} in · ${num(s.output_tokens)} out</b>${s.cache_read ? ` · ${num(s.cache_read)} cached` : ""}</span>`);
+      chips.push(`<span class="chip">Cost <b>${usd(s.usd)}</b></span>`, `<span class="chip">Time <b>${dur(s.ms)}</b></span>`, `<span class="chip">Calls <b>${num(s.calls)}</b></span>`);
+    }
+    return `<div class="chips">${chips.join("")}</div>`;
+  }
+
+  function searchFor(s, e) {
+    const q = (e.inp || {}).query;
+    const same = s.events.filter((x) => x.tool === e.tool && (x.inp || {}).query === q);
+    const idx = same.indexOf(e);
+    const hits = D.searches.filter((r) => r.step_id === s.id && r.query === q);
+    return hits[idx] || null;
+  }
+
+  function renderInspector() {
+    const el = $("insp"), node = nodes.find((x) => x.key === selKey);
+    if (!node) { el.innerHTML = `<div class="center">Nothing to show yet.</div>`; return; }
+    const s = node.step, info = STEP[s.name] || { label: s.name, what: "" };
+    const pos = nodes.indexOf(node);
+    const nav = `<div class="nav"><button id="prev" ${pos <= 0 ? "disabled" : ""}>Previous</button><button id="next" ${pos >= nodes.length - 1 ? "disabled" : ""}>Next</button>
+      ${s.settings && s.settings.prompt ? `<button data-prompt="${esc(s.settings.prompt)}">Show the full prompt</button>` : ""}<span class="dim" style="align-self:center;font-size:12px">j and k also move</span></div>`;
+    let html;
+    if (!node.ev) {
+      html = `<div class="crumbs">Step ${s.n} of ${D.view.length} · ${esc(info.stage || "")}${s.attempt > 1 ? ` · attempt ${s.attempt}` : ""}</div>
+        <h2>${esc(stepLabel(s))}</h2><p class="what">${esc(info.what || "")}</p>${settingsView(s)}
+        ${s.error ? box("Error", `<pre class="bad">${esc(s.error)}</pre>`, "err") : ""}
+        ${s.synthetic ? box("Tool calls", `<p class="muted">${s.events.length} calls. Pick one on the left, or press Next.</p>`) : ""}
+        ${s.synthetic ? "" : box("What went in", val(s.input))}
+        ${s.synthetic ? "" : box("What came out", s.status === "running" ? `<p class="run">Still running.</p>` : val(s.output))}
+        ${s.synthetic ? "" : box("Rules at this step", rulesView(s.rules, true))}
+        ${s.synthetic ? "" : box("Settings", val(s.settings))}
+        ${s.all && s.all.length && !s.synthetic ? `<p class="dim">${s.events.length} events under this step${s.all.length > s.events.length ? `, plus ${s.all.length - s.events.length} model turns that only called a tool (tick "Show every model turn" to see them)` : ""}. Press Next to step through them.</p>` : ""}`;
+    } else {
+      const e = node.ev, i = e.inp || {};
+      let out;
+      if (e.tool === "model_turn") out = (e.result || "").trim() ? long(e.result) : `<p class="dim">Nothing said. It went straight to ${esc((i.tools_called || []).join(", ") || "the next turn")}.</p>`;
+      else if (e.tool === "web_search" && searchFor(s, e)) {
+        const r = searchFor(s, e).results || [];
+        out = `<p class="dim">Saved results (${esc(searchFor(s, e).engine)}), exactly as the tracer saw them.</p><ol class="list results">${r.map((x) => x.error ? `<li class="bad">${esc(x.error)}</li>` : `<li><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.title)}</a><div class="u">${esc(x.url)}</div><div class="muted">${esc(x.snippet)}</div></li>`).join("")}</ol>`;
+      } else { const p = parse(e.result); out = typeof p === "object" && p ? val(p) : long(String(e.result || "")); }
+      const inp = e.tool === "model_turn" ? val({ turn: i.turn, tools_called: i.tools_called, stop_reason: i.stop_reason }) : val(i);
+      const usage = e.tool === "model_turn" && i.usage ? `<div class="chips"><span class="chip">Tokens <b>${num(i.usage.input)} in · ${num(i.usage.output)} out</b>${i.usage.cache_read ? ` · ${num(i.usage.cache_read)} cached` : ""}</span></div>` : "";
+      html = `<div class="crumbs">Step ${s.n} · ${esc(stepLabel(s))} · event ${e.k} of ${s.events.length}</div>
+        <h2>${esc(evTitle(e))}</h2><p class="what mono" style="font-size:12px">${esc(e.tool)} · ${esc((e.agent || "").replace(/^tracer:/, "tracer · "))} · ${esc((e.at || "").slice(11, 19))} UTC</p>${usage}
+        ${box(e.tool === "model_turn" ? "Turn" : "What went in", inp)}
+        ${box(e.tool === "model_turn" ? "What the tracer said" : "What came out", out)}
+        ${box("Rules at this event", rulesView(e.rules.map((r) => (e.result || "").includes(r.detail || "\u0000") ? { ...r, detail: "" } : r), false))}`;
+    }
+    el.innerHTML = html + nav;
+    el.querySelectorAll("[data-long]").forEach((b) => b.onclick = () => { const p = $(b.dataset.long); p.classList.toggle("open"); b.textContent = p.classList.contains("open") ? "Show less" : "Show all"; });
+    el.querySelectorAll("[data-prompt]").forEach((b) => b.onclick = () => showPrompt(b.dataset.prompt));
+    $("prev").onclick = () => move(-1); $("next").onclick = () => move(1);
+  }
+
+  function showPrompt(v) {
+    const p = D.prompts[v];
+    $("mtitle").textContent = p ? `${p.name} · v${v}` : `v${v}`;
+    let text = p ? p.text : "This prompt wasn't saved.";
+    if (p && p.name === "tracer tools") { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch {} }
+    $("mbody").textContent = text;
+    $("modal").classList.add("on");
+  }
+  $("mclose").onclick = () => $("modal").classList.remove("on");
+  $("modal").onclick = (e) => { if (e.target.id === "modal") $("modal").classList.remove("on"); };
+  document.addEventListener("keydown", (e) => {
+    if (e.target.closest && e.target.closest("select, input, textarea")) return;
+    if (e.key === "Escape") $("modal").classList.remove("on");
+    if ($("modal").classList.contains("on") || !D) return;
+    if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); move(1); }
+    if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+  });
+
+  // ---------- compare ----------
+  async function pickOther(id) {
+    otherId = id; other = null;
+    $("cols").classList.toggle("comparing", !!id);
+    renderCompare();
+    if (!id) return;
+    try { other = await getJSON(`/api/check/${encodeURIComponent(id)}/steps`); } catch (e) { other = { error: e.message }; }
+    if (otherId === id) renderCompare();
+  }
+  function summary(s) {
+    const o = s.output || {};
+    const r = o.result || {};
+    const rows = [["Status", s.status], ["Rules flagged", String((s.rules || []).filter((x) => x.ok === false).length)], ["Cost", usd(s.usd)], ["Time", dur(s.ms)],
+      ["Tokens", `${num(s.input_tokens)} in · ${num(s.output_tokens)} out`], ["Model", (s.settings || {}).model || ""], ["Prompt", (s.settings || {}).prompt || ""], ["Logged calls", String((s.all || s.events || []).length)]];
+    if (s.name === "capture") rows.push(["Transcript", o.transcript_source || (o.transcript ? "yes" : "none")], ["Frames", String((o.frames || []).length)]);
+    if (s.name === "find_claim") { const c = o.claim || {}; rows.push(["Claim", c.claim || "none"], ["Where", c.where || ""], ["Quote", c.quote || ""]); }
+    const words = (x) => String(x || "").replace(/_/g, " ");
+    if (["trace", "result"].includes(s.name)) rows.push(["Verdict", words(r.verdict)], ["Ending", words(r.ending)], ["Confidence", r.confidence || ""],
+      ["Chain", (o.chain || []).map((h) => h.source_name || host(h.url)).join(" › ") || "none"], ["Bottom line", r.bottom_line || ""]);
+    if (s.name === "decide_retry") rows.push(["Retry", o.retry ? "yes" : "no"]);
+    return rows;
+  }
+  function renderCompare() {
+    const el = $("cmp"); if (!el) return;
+    if (!otherId) { el.innerHTML = ""; return; }
+    const head = `<div class="label" style="margin-bottom:10px">Compare</div>`;
+    if (!other) { el.innerHTML = head + `<p class="muted">Loading…</p>`; return; }
+    if (other.error) { el.innerHTML = head + `<p class="bad">Couldn't load that check. ${esc(other.error)}</p>`; return; }
+    const node = nodes.find((x) => x.key === selKey);
+    const oc = other.check;
+    const top = `<table class="cmp"><thead><tr><td></td><td>This check</td><td>Other</td></tr></thead>
+      ${[["Date", when(D.check.created_at), when(oc.created_at)], ["Version", D.check.version, oc.version], ["Status", D.check.status, oc.status], ["Cost", usd((D.check.cost || {}).usd), usd((oc.cost || {}).usd)],
+         ["Claim", (D.check.claims[0] || {}).claim || "none", (oc.claims[0] || {}).claim || "none"], ["Verdict", ((D.check.claims[0] || {}).verdict || "").replace(/_/g, " "), ((oc.claims[0] || {}).verdict || "").replace(/_/g, " ")]]
+        .map(([k, a, b]) => `<tr><th>${esc(k)}</th><td>${esc(a)}</td><td class="${a !== b ? "diff" : ""}">${esc(b)}</td></tr>`).join("")}</table>`;
+    let body = "";
+    if (node && !node.step.synthetic) {
+      const s = node.step, match = other.steps.find((x) => x.name === s.name && x.attempt === s.attempt);
+      body = `<div class="label" style="margin:18px 0 6px">${esc(stepLabel(s))}</div>`;
+      if (!other.steps.length) body += `<p class="muted">That check ran before step records existed, so only the totals above can be compared.</p>`;
+      else if (!match) body += `<p class="muted">That check has no "${esc(stepLabel(s))}" step.</p>`;
+      else { const a = summary(s), b = summary(match); body += `<table class="cmp">${a.map(([k, x], i) => `<tr><th>${esc(k)}</th><td>${esc(x)}</td><td class="${x !== b[i][1] ? "diff" : ""}">${esc(b[i][1])}</td></tr>`).join("")}</table>`; }
+      body += `<p class="dim" style="font-size:12px;margin-top:10px"><a href="/check/audit/${encodeURIComponent(otherId)}" target="_blank">Open that check's audit</a></p>`;
+    }
+    el.innerHTML = head + top + body + `<p class="dim" style="font-size:12px;margin-top:14px">Differences are in amber. Replays of a single step will show here too, once replay is built.</p>`;
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>

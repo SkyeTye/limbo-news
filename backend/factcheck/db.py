@@ -182,6 +182,50 @@ create table if not exists audit (
   at text not null
 );
 create index if not exists audit_check on audit(check_id);
+-- Step records (SOP v0.7 "Built for testing"): one row per step of a check, read by the audit page.
+create table if not exists steps (
+  id integer primary key autoincrement,
+  check_id text not null,
+  run text not null default 'main',
+  claim_id text default '',
+  name text not null,
+  attempt integer default 1,
+  status text default 'running',     -- running | done | failed
+  settings text default '{}',        -- model, prompt version, budgets
+  input text default '',
+  output text default '',
+  rules text default '[]',           -- [{id, ok, detail, by, audit_id?}]
+  usd real default 0,
+  calls integer default 0,
+  input_tokens integer default 0,
+  output_tokens integer default 0,
+  cache_write integer default 0,
+  cache_read integer default 0,
+  error text default '',
+  started_at text not null,
+  ended_at text default '',
+  ms integer default 0
+);
+create index if not exists steps_check on steps(check_id);
+-- Every web search's results, so a step can be replayed on exactly what it saw.
+create table if not exists searches (
+  id integer primary key autoincrement,
+  check_id text default '',
+  step_id integer,
+  query text not null,
+  engine text default '',
+  results text default '[]',
+  at text not null
+);
+create index if not exists searches_check on searches(check_id);
+create index if not exists searches_query on searches(query);
+-- Each prompt a step ran on, kept by version, so a step's exact rules can be shown and replayed.
+create table if not exists prompts (
+  version text primary key,
+  name text default '',
+  text text not null,
+  first_seen text not null
+);
 """
 
 FTS = """
@@ -222,7 +266,7 @@ def init():
             # Columns added after the first deploy (databases created earlier lack them).
             for table, col, decl in [("hops", "source_type", "text default ''"), ("hops", "compare", "text default ''"),
                                      ("hops", "paraphrase", "text default ''"), ("hops", "source_name", "text default ''"),
-                                     ("checks", "archived", "integer default 0")]:
+                                     ("checks", "archived", "integer default 0"), ("audit", "step_id", "integer")]:
                 cols = {r[1] for r in con.execute(f"pragma table_info({table})").fetchall()}
                 if col not in cols:
                     con.execute(f"alter table {table} add column {col} {decl}")
@@ -584,13 +628,19 @@ def clear_context(check_id):
 
 # ---------- audit log + rabbit hole events ----------
 
-def audit(check_id, claim_id, agent, tool, inp, result):
+AUDIT_CHARS = 100_000  # per field; tool results are page views of about 6,000 characters
+
+
+def audit(check_id, claim_id, agent, tool, inp, result, step_id=None):
+    """Log one tool call (or model turn) in full. Returns its row id, or None."""
     try:
         with conn() as c:
-            c.execute("insert into audit (check_id, claim_id, agent, tool, input, result, at) values (?,?,?,?,?,?,?)",
-                      (check_id, claim_id or "", agent, tool, json.dumps(inp, ensure_ascii=False)[:2000], str(result)[:2000], now()))
+            cur = c.execute("insert into audit (check_id, claim_id, agent, tool, input, result, at, step_id) values (?,?,?,?,?,?,?,?)",
+                            (check_id, claim_id or "", agent, tool, json.dumps(inp, ensure_ascii=False, default=str)[:AUDIT_CHARS],
+                             str(result)[:AUDIT_CHARS], now(), step_id))
+            return cur.lastrowid
     except Exception:
-        pass
+        return None
 
 
 def audit_for(check_id):
@@ -642,3 +692,97 @@ def library_stats():
             "claims_traced": c.execute("select count(*) from claims where status in ('done','stopped')").fetchone()[0],
             "checks": c.execute("select count(*) from checks").fetchone()[0],
         }
+
+
+# ---------- step records + frozen searches (SOP v0.7, built for testing) ----------
+
+def _dump(value, limit=200_000):
+    if value is None:
+        return ""
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    except Exception:
+        text = json.dumps(str(value))
+    if len(text) > limit:
+        text = json.dumps({"truncated": True, "chars": len(text), "head": text[:limit]}, ensure_ascii=False)
+    return text
+
+
+def _load(text, default=None):
+    if not text:
+        return default
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def step_start(check_id, name, claim_id="", attempt=1, run="main", settings=None, inp=None):
+    with conn() as c:
+        cur = c.execute("insert into steps (check_id, run, claim_id, name, attempt, status, settings, input, started_at) "
+                        "values (?,?,?,?,?,?,?,?,?)",
+                        (check_id, run, claim_id or "", name, attempt, "running", _dump(settings or {}), _dump(inp), now()))
+        return cur.lastrowid
+
+
+def step_finish(step_id, status="done", output=None, rules=None, cost=None, error="", ms=0, settings=None):
+    cost = cost or {}
+    fields = {"status": status, "output": _dump(output), "rules": _dump(rules or []), "usd": cost.get("usd", 0.0),
+              "calls": cost.get("calls", 0), "input_tokens": cost.get("input", 0), "output_tokens": cost.get("output", 0),
+              "cache_write": cost.get("cache_write", 0), "cache_read": cost.get("cache_read", 0), "error": error or "",
+              "ended_at": now(), "ms": ms}
+    if settings is not None:
+        fields["settings"] = _dump(settings)
+    cols = ", ".join(f"{k}=?" for k in fields)
+    with conn() as c:
+        c.execute(f"update steps set {cols} where id=?", (*fields.values(), step_id))
+
+
+def steps_for(check_id, run=None):
+    q, args = "select * from steps where check_id=?", [check_id]
+    if run:
+        q, args = q + " and run=?", args + [run]
+    with conn() as c:
+        rows = [dict(r) for r in c.execute(q + " order by id", args).fetchall()]
+    for r in rows:
+        for k, d in (("settings", {}), ("input", None), ("output", None), ("rules", [])):
+            r[k] = _load(r.get(k), d)
+    return rows
+
+
+def save_search(check_id, query, results, engine="", step_id=None):
+    try:
+        with conn() as c:
+            c.execute("insert into searches (check_id, step_id, query, engine, results, at) values (?,?,?,?,?,?)",
+                      (check_id or "", step_id, query, engine, _dump(results), now()))
+    except Exception:
+        pass
+
+
+def searches_for(check_id):
+    with conn() as c:
+        rows = [dict(r) for r in c.execute("select * from searches where check_id=? order by id", (check_id,)).fetchall()]
+    for r in rows:
+        r["results"] = _load(r.get("results"), [])
+    return rows
+
+
+def checks_for_url(clean_url, limit=30):
+    """Every check of the same video, newest first (the audit page compares them)."""
+    with conn() as c:
+        return [row(r) for r in c.execute("select id, status, created_at, updated_at, data from checks where clean_url=? "
+                                          "order by created_at desc limit ?", (clean_url, limit)).fetchall()]
+
+
+def save_prompt(version, name, text):
+    with conn() as c:
+        c.execute("insert or ignore into prompts (version, name, text, first_seen) values (?,?,?,?)", (version, name, text, now()))
+
+
+def prompts_get(versions):
+    versions = [v for v in set(versions or []) if v]
+    if not versions:
+        return {}
+    with conn() as c:
+        rows = c.execute(f"select version, name, text from prompts where version in ({','.join('?' * len(versions))})", versions).fetchall()
+    return {r["version"]: {"name": r["name"], "text": r["text"]} for r in rows}
