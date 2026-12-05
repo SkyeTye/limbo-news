@@ -376,9 +376,10 @@ def list_checks(limit=100, archived=False):
             d["central"] = dict(central) if central else None
             if d["central"] and (d.get("data") or {}).get("pipeline") == "0.7":  # 0.7 has no verdict: show the headline
                 try:
-                    h = c.execute("select json_extract(data, '$.v07.finding.is_it_true.headline') from claims where check_id=? "
-                                  "order by central desc, rank asc limit 1", (d["id"],)).fetchone()
+                    h = c.execute("select json_extract(data, '$.v07.finding.is_it_true.headline'), json_extract(data, '$.stage') "
+                                  "from claims where check_id=? order by central desc, rank asc limit 1", (d["id"],)).fetchone()
                     d["central"]["headline"] = (h[0] if h else "") or ""
+                    d["central"]["stage"] = (h[1] if h else "") or ""  # the app's progress track: claim, who, true, answer, done
                 except sqlite3.OperationalError:
                     d["central"]["headline"] = ""
             d.pop("transcript", None)

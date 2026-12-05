@@ -94,6 +94,9 @@ enum LimboAPI {
     }
 
     static func data(_ path: String) async throws -> Data {
+        #if DEBUG
+        if Demo.on, let d = Demo.frame() { return d }
+        #endif
         let (data, resp) = try await URLSession.shared.data(for: request(path))
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw APIError(message: "Couldn't load that.") }
         return data
@@ -112,6 +115,13 @@ enum LimboAPI {
     }
 
     private static func call(_ path: String, method: String = "GET", body: [String: Any]? = nil, auth: Bool = true) async throws -> JSON {
+        #if DEBUG
+        if Demo.on {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if let out = Demo.respond(path, method: method) { return out }
+            throw APIError(message: "Not in the sample data.")
+        }
+        #endif
         let data: Data
         let resp: URLResponse
         do {

@@ -174,6 +174,11 @@ def _instagram(url):
                 for c in (out.get("comments") or {}).get("comments") or []]
     cap_edges = ((m.get("edge_media_to_caption") or {}).get("edges") or [{}])
     text = " ".join(t.get("text", "") for t in (out.get("transcript") or {}).get("transcripts") or [] if t)
+    # A photo post (one image or a carousel) has no video: keep the pictures so their text gets read.
+    kids = [e.get("node") or {} for e in (m.get("edge_sidecar_to_children") or {}).get("edges") or []]
+    images = [k.get("display_url") for k in kids if k.get("display_url") and not k.get("is_video")]
+    if not images and not m.get("is_video") and not m.get("video_url") and m.get("display_url"):
+        images = [m["display_url"]]
     return {
         "handle": "@" + m["owner"]["username"] if (m.get("owner") or {}).get("username") else "",
         "caption": _first((cap_edges[0].get("node") or {}).get("text") if cap_edges else None, (m.get("caption") or {}).get("text") if isinstance(m.get("caption"), dict) else None, "") or "",
@@ -183,6 +188,7 @@ def _instagram(url):
         "posted_at": _iso(m.get("taken_at_timestamp")),
         "stats": {"views": m.get("video_view_count") or m.get("video_play_count"), "likes": (m.get("edge_media_preview_like") or {}).get("count")},
         "segments": [{"start": None, "end": None, "text": text.strip()}] if text.strip() else [],
+        "images": images,
         "comments": comments, "errors": errors,
         "found": bool(out.get("post")) and bool(m.get("id") or m.get("shortcode") or m.get("video_url")),
     }
@@ -199,11 +205,15 @@ def _tiktok(url):
     v = a.get("video") or {}
     dur = float(_first(v.get("duration"), a.get("duration")) or 0)
     st = a.get("statistics") or {}
+    # A photo slideshow: the pictures, in order.
+    images = [_url_of(i.get("display_image")) for i in (a.get("image_post_info") or {}).get("images") or []]
+    images = [u for u in images if u]
     return {
         "handle": "@" + a["author"]["unique_id"] if (a.get("author") or {}).get("unique_id") else "",
         "caption": a.get("desc") or "",
         "cover_url": _first(_url_of(v.get("cover_large")), _url_of(v.get("origin_cover")), _url_of(v.get("cover"))),
-        "video_url": _first(_url_of(v.get("download_no_watermark_addr")), _url_of(v.get("play_addr")), _url_of(v.get("play_addr_h264")), _url_of(v.get("download_addr"))) or "",
+        "video_url": "" if images else (_first(_url_of(v.get("download_no_watermark_addr")), _url_of(v.get("play_addr")), _url_of(v.get("play_addr_h264")), _url_of(v.get("download_addr"))) or ""),
+        "images": images,
         "duration": dur / 1000 if dur > 1000 else dur,
         "posted_at": _iso(a.get("create_time")),
         "stats": {"views": st.get("play_count"), "likes": st.get("digg_count"), "shares": st.get("share_count")},
@@ -382,6 +392,36 @@ def download(url, tmpdir, referer=""):
     return path
 
 
+def fetch_images(urls, out_dir, tmpdir, referer=""):
+    """A photo post's pictures as frames (JPEG, at most 1568 px a side), labeled 0:00, 0:01... by position."""
+    frames = []
+    for i, url in enumerate(urls[:config.MAX_FRAMES]):
+        if not _public_https(url):
+            continue
+        raw = os.path.join(tmpdir, f"photo_{i:02d}")
+        try:
+            with requests.get(url, headers={"user-agent": UA, **({"referer": referer} if referer else {})}, stream=True, timeout=30) as r:
+                if not r.ok or re.search(r"text/html|application/json", r.headers.get("content-type", "")):
+                    continue
+                total = 0
+                with open(raw, "wb") as f:
+                    for chunk in r.iter_content(256 * 1024):
+                        total += len(chunk)
+                        if total > 25 * 1024 * 1024:
+                            raise RuntimeError("image too large")
+                        f.write(chunk)
+        except Exception:
+            continue
+        name = f"frame_{i:02d}_{i * 100:06d}.jpg"
+        out = os.path.join(out_dir, name)
+        code, _ = _run([ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-i", raw, "-frames:v", "1",
+                        "-vf", "scale=1568:1568:force_original_aspect_ratio=decrease", "-q:v", "3", "-y", out], 30)
+        if code == 0 and os.path.exists(out):
+            with open(out, "rb") as f:
+                frames.append({"t": float(i), "name": name, "jpeg": f.read()})
+    return frames
+
+
 def probe_duration(path):
     _, err = _run([ffmpeg_bin(), "-hide_banner", "-i", path], 30)
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err or "")
@@ -522,7 +562,8 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
                 except Exception as e:
                     warnings.append(f"The video file could not be downloaded ({str(e)[:90]}).")
 
-        if not video and platform != "WEB":
+        photos = bool(post.get("images")) and not video
+        if not video and not photos and platform != "WEB":
             try:
                 progress("Downloading the video")
                 y_post, video = ytdlp_fetch(url, tmpdir)
@@ -547,6 +588,12 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
             frames, cuts = extract_frames(video, duration, frames_dir)
             if not frames:
                 warnings.append("The video downloaded but no frames could be read from it.")
+        elif photos:
+            progress("Looking at the photos")
+            os.makedirs(frames_dir, exist_ok=True)
+            frames = fetch_images(post["images"], frames_dir, tmpdir, referer=url)
+            if not frames:
+                warnings.append("This is a photo post, but its pictures could not be downloaded.")
 
         segments = post.get("segments") or []
         source = "platform" if segments else ""
@@ -585,6 +632,7 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
             "transcript": transcript_text(segments)[:30000],
             "transcript_source": source,
             "frames": frames,
+            "photos": photos and bool(frames),
             "warnings": warnings,
         }
     finally:

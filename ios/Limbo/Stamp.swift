@@ -23,12 +23,12 @@ struct FrameImage: View {
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack {
-            Ink.card
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+        Color.clear
+            .overlay {
+                if let image { Image(uiImage: image).resizable().scaledToFill() }
             }
-        }
+            .background(Ink.card)
+            .clipped()
         .task(id: "\(checkID)/\(name ?? "")") {
             guard let name else { return }
             image = await FrameStore.shared.image(check: checkID, name: name)
@@ -95,6 +95,9 @@ struct Stamp: View {
                     Text(Platform.name(platform).uppercased())
                         .font(.mono(10 * s * 2.2))
                         .foregroundStyle(Ink.lilac)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .layoutPriority(1)
                     Spacer(minLength: 0)
                     Text(creator)
                         .font(.geist(11 * s * 2.2))

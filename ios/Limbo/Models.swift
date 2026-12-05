@@ -52,6 +52,17 @@ private func firstFrame(_ check: JSON) -> String? {
     return name.isEmpty ? nil : name
 }
 
+/// A 0.7 claim's stage, as the server names it, on the three-part track.
+func stageOf(_ name: String) -> Int? {
+    switch name {
+    case "claim": return 0
+    case "who": return 1
+    case "true", "answer": return 2
+    case "done", "stopped": return 3
+    default: return nil
+    }
+}
+
 /// One row in the Checks list.
 struct CheckSummary: Identifiable, Equatable {
     let id: String
@@ -87,10 +98,11 @@ struct CheckSummary: Identifiable, Equatable {
         else { result = verdictName[c["verdict"].string] ?? "" }
         if !running { stage = 3 }
         else if c.isNull { stage = 0 }
+        else if let s = stageOf(c["stage"].string) { stage = s }
         else {
             switch c["status"].string {
             case "researching": stage = 2
-            case "queued", "tracing": stage = 1
+            case "tracing": stage = 1
             default: stage = 0
             }
         }
@@ -111,6 +123,14 @@ struct SourceItem: Identifiable, Equatable {
     let makerInterest: String
 
     var kindName: String { labelName[kind] ?? "" }
+    /// What the maker stands to gain, when the research found something worth saying.
+    var stake: String {
+        let t = makerInterest.trimmingCharacters(in: .whitespacesAndNewlines)
+        let none = ["", "none", "none clear", "none known", "unclear", "unknown", "n/a", "no clear interest"]
+        return none.contains(t.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))) ? "" : t
+    }
+    /// The line a list shows: the words themselves when we have them, else the page title.
+    var quote: String { passage.isEmpty ? title : "\u{201C}\(passage)\u{201D}" }
 }
 
 struct SettleDoc: Identifiable, Equatable {
@@ -171,18 +191,11 @@ struct CheckDetail: Equatable {
         let finding = v07["finding"]
         has07 = !finding.isNull
 
-        if running {
-            switch central["data"]["stage"].string {
-            case "who": stage = 1
-            case "true", "answer": stage = 2
-            case "done", "stopped": stage = 3
-            default:
-                if central.isNull { stage = 0 }
-                else { stage = ["tracing", "queued"].contains(central["status"].string) ? 1 : (central["status"].string == "researching" ? 2 : 0) }
-            }
-        } else {
-            stage = 3
-        }
+        // "Planning the research" happens at the claim stage, so a found claim waiting to be traced is still stage 0.
+        if !running { stage = 3 }
+        else if central.isNull { stage = 0 }
+        else if let s = stageOf(central["data"]["stage"].string) { stage = s }
+        else { stage = central["status"].string == "researching" ? 2 : (central["status"].string == "tracing" ? 1 : 0) }
 
         // The trace, as sources. Shown while it runs, and as "How we know" for older checks.
         let chain: [SourceItem] = central["chain"].array.enumerated().map { i, h in
@@ -193,8 +206,21 @@ struct CheckDetail: Equatable {
                               tells: h["compare"].string, maker: "", makerInterest: "")
         }
 
+        phase = central["data"]["stage"].string
+
+        // Passages the research has recorded so far, printed after the trace while it runs.
+        // One document can give several passages; each is its own receipt.
+        let gathered: [SourceItem] = v07["evidence"].array.map { e in
+            let url = e["url"].string
+            let id = e["id"].string.isEmpty ? "E\(e["passage_id"].string)" : e["id"].string
+            return SourceItem(id: id, ref: id, name: e["name"].string.isEmpty ? host(url) : e["name"].string,
+                              title: e["title"].string, url: url, date: e["date"].string, kind: e["label"].string,
+                              passage: e["passage"].string, tells: e["tells"].string, maker: e["maker"].string,
+                              makerInterest: e["maker_interest"].string)
+        }
+
         if has07 {
-            who = finding["who_said_it"].string
+            who = tidyWho(finding["who_said_it"].string)
             let iit = finding["is_it_true"]
             headline = iit["headline"].string
             lines = iit["parts"].array.map { $0["line"].string }.filter { !$0.isEmpty }
@@ -219,9 +245,23 @@ struct CheckDetail: Equatable {
             canDo = []
             keepAsking = []
         }
-        receipts = chain
+        // The same passage from the same page only prints once.
+        var seen = Set<String>()
+        receipts = (chain + gathered).filter { r in
+            let same = r.passage.isEmpty ? "" : "\(r.url)|\(r.passage.lowercased())"
+            guard seen.insert(r.id).inserted else { return false }
+            return same.isEmpty || seen.insert(same).inserted
+        }
     }
 
-    /// The trace so far, printed in while the check runs.
+    /// The trace and the research so far, printed in while the check runs.
     let receipts: [SourceItem]
+    /// The checker's own stage name: claim, who, true, answer, done.
+    let phase: String
+}
+
+/// Drops a "First said in public by" sentence that has no name in it (the checker sometimes leaves it blank).
+private func tidyWho(_ s: String) -> String {
+    guard let r = s.range(of: #"\s*First said in public by[^A-Za-z0-9]*$"#, options: .regularExpression) else { return s }
+    return String(s[..<r.lowerBound])
 }

@@ -83,4 +83,18 @@ expect(app.get("/api/checks", headers=H).status_code == 401, "removing a tester 
 app.post("/api/app/signout", headers=HA)
 expect(other.get("/api/checks", headers=HA).status_code == 401, "signing out in the app ends its token")
 
+from backend.factcheck import research
+o = {"status": "origin_confirmed", "knowledge_from": "The GBI press release reports it."}
+expect(research.who_said_it({**o, "first_said_by": '"'}, {}) == o["knowledge_from"], "a stray quote mark is not shown as who said it first")
+expect(research.who_said_it({**o, "first_said_by": "\u201cthe GBI.\u201d"}, {}).endswith("First said in public by the GBI."),
+       "a real name is kept, without stray quotes")
+
+web.post("/api/check/login", json={"password": "test-password-123"})
+r7 = db.create_check("https://www.tiktok.com/@a/video/9", "https://www.tiktok.com/@a/video/9", "TT")
+db.merge_check_data(r7, pipeline="0.7")
+db.update_check(r7, status="running")
+db.add_claim(r7, 0, quote="q", claim="A claim", status="queued", central=1, data={"stage": "claim", "pipeline": "0.7"})
+item = next(x for x in web.get("/api/checks").get_json()["checks"] if x["id"] == r7)
+expect(item["central"]["stage"] == "claim", "the list says which stage a 0.7 check is on, for the app's track")
+
 print(f"\nALL {ok} APP ACCESS CHECKS PASSED")

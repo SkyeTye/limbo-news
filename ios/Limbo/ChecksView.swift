@@ -56,6 +56,10 @@ struct ChecksView: View {
             }
         }
         .task {
+            #if DEBUG
+            if let id = Demo.arg("demoOpen") { path.append(id) }
+            if Demo.arg("demoAdd") != nil { adding = true }
+            #endif
             await reload()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: model.checks.contains(where: \.running) ? 5_000_000_000 : 30_000_000_000)

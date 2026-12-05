@@ -23,7 +23,12 @@ struct LimboApp: App {
 /// Who is signed in, and how many checks are left today (testers share one daily limit).
 @MainActor
 final class Session: ObservableObject {
-    @Published var signedIn = LimboAPI.token != nil
+    @Published var signedIn: Bool = {
+        #if DEBUG
+        if Demo.on { return true }
+        #endif
+        return LimboAPI.token != nil
+    }()
     @Published var name = ""
     @Published var admin = false
     @Published var checksToday = 0

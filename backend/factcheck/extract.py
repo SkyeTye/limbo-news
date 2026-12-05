@@ -64,16 +64,21 @@ def _pick_frames(frames, n):
 
 def build_content(packet):
     """What the model sees: the picked frames, then the text. Returns (content blocks, the picked frames)."""
-    lines = [f"A {PLATFORM_NAME.get(packet['platform'], 'social')} video by {packet.get('creator') or 'an unknown creator'}"
+    kind = "photo post" if packet.get("photos") else "video"
+    lines = [f"A {PLATFORM_NAME.get(packet['platform'], 'social')} {kind} by {packet.get('creator') or 'an unknown creator'}"
              + (f", posted {packet['posted_at']}" if packet.get("posted_at") else "")
              + (f", {stamp(packet['duration'])} long." if packet.get("duration") else ".")]
     content = []
     frames = _pick_frames(packet.get("frames") or [], EXTRACT_FRAMES)
-    if frames:
+    if frames and packet.get("photos"):
+        lines.append(f"This is a photo post, not a video. You are given its {len(frames)} pictures, in order, labeled 0:00, 0:01 and so on by position. "
+                     "Text in the pictures counts as on-screen text.")
+    elif frames:
         lines.append(f"You are given {len(frames)} still frames from the video, in order, each labeled with its timestamp.")
-        content += llm.images_content(frames, stamp)
     else:
         lines.append("You cannot see the video, only its text.")
+    if frames:
+        content += llm.images_content(frames, stamp)
     lines += ["", "TRANSCRIPT\n" + (packet.get("transcript") or "(none available: the video may have no speech)"),
               "", "CAPTION\n" + (packet.get("caption") or "(none)"), "\nFind the one central, checkable claim."]
     content.append({"type": "text", "text": "\n".join(lines)})
@@ -155,11 +160,12 @@ Do this in order:
 
 What counts as the claim:
 - A checkable fact the message rests on: a number, an event, a quote, a study, a funding link, a clip's origin.
-- Not an opinion, a value judgment, a joke or a prediction.
+- Not an opinion, a value judgment, a joke or a prediction. What someone has said or done so far ("X refuses to sign", "X won't commit to Y") is checkable, not a prediction.
 - If several lines say versions of the same thing, it is one claim. The most specific version wins (the one with the number, the name or the source).
+- Background the message builds on ("it passed the House") is not the claim when the point is something else ("but he won't sign it"). List it in also_heard.
 
 Rules:
-- Speech and on-screen text outrank the caption. Take the claim from the caption only when the video has neither, or the video points to it ("link in caption", "see caption").
+- Speech and on-screen text outrank the caption. A headline on screen is the message most viewers take away: when it says something stronger or different from the caption, the claim comes from the headline. Take the claim from the caption only when the video has neither, or the video points to it ("link in caption", "see caption").
 - "quote" is one continuous stretch of the creator's exact words, copied from the transcript, the on-screen text or the caption. Never join pieces with "..." or "…". Never fix grammar or spelling. Leave out time marks like [0:12].
 - "claim" says the same thing as the quote in plain words, 25 words or fewer, with names, numbers, places and dates filled in from the video. Not stronger, not weaker, not narrower. Keep the creator's hedges ("might", "may", "some").
 - "stated_source" is what the creator says it comes from ("a Harvard study", "Effort News"), or "" if they name nothing.

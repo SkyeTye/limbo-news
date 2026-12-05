@@ -3,9 +3,10 @@ import SwiftUI
 struct CheckSheetView: View {
     let which: CheckSheet
     let check: CheckDetail
+    @State private var path: [String] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     switch which {
@@ -26,6 +27,9 @@ struct CheckSheetView: View {
         .presentationDetents([.medium, .large])
         .presentationBackground(Ink.card)
         .presentationDragIndicator(.visible)
+        #if DEBUG
+        .onAppear { if let ref = Demo.arg("demoSource") { path = [ref] } }
+        #endif
     }
 
     private var title: String {
@@ -64,11 +68,18 @@ struct CheckSheetView: View {
                             .tracking(0.8)
                             .foregroundStyle(Ink.muted)
                             .lineLimit(1)
-                        Text(s.title.isEmpty ? s.passage : s.title)
+                        Text(s.quote)
                             .font(.geist(15))
                             .foregroundStyle(Ink.text)
                             .multilineTextAlignment(.leading)
-                            .lineLimit(3)
+                            .lineSpacing(1.5)
+                            .lineLimit(4)
+                        if !s.passage.isEmpty && !s.title.isEmpty {
+                            Text(s.title)
+                                .font(.geist(12.5))
+                                .foregroundStyle(Ink.muted)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.muted).padding(.top, 4)
@@ -127,9 +138,14 @@ struct SourceDetail: View {
                 if !source.maker.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         MonoLabel("Who made it")
-                        Text(source.makerInterest.isEmpty ? source.maker : "\(source.maker). \(source.makerInterest)")
+                        Text(source.maker)
                             .font(.geist(15))
                             .foregroundStyle(Ink.text)
+                        if !source.stake.isEmpty {
+                            Text("What they could gain: \(source.stake)")
+                                .font(.geist(14))
+                                .foregroundStyle(Ink.soft)
+                        }
                     }
                 }
                 if let url = URL(string: source.url), !source.url.isEmpty {

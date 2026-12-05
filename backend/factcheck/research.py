@@ -989,8 +989,9 @@ def who_said_it(origin, trace_result):
     if st == "no_origin_found" or not origin.get("knowledge_from"):
         return (trace_result or {}).get("bottom_line") or "We couldn't find where this started."
     s = origin["knowledge_from"]
-    if origin.get("first_said_by"):
-        s += f" First said in public by {origin['first_said_by'].rstrip('.')}."
+    first = re.sub(r"^[\s\"'\u201c\u201d\u2018\u2019.,;:]+|[\s\"'\u201c\u201d\u2018\u2019.,;:]+$", "", origin.get("first_said_by") or "")
+    if re.search(r"\w", first):  # a stray quote mark or empty name is not a name
+        s += f" First said in public by {first}."
     return s
 
 
