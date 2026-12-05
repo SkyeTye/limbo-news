@@ -157,7 +157,7 @@ Do this:
 3. Say what each part is about: "said" (whether someone said or wrote something), "experience" (what happened to a particular person), or "fact" (anything else).
 4. Name the origin shape from the list, and say in a few words what this claim's origin would be.
 5. Name the documents that would settle each part, usually 3 in all. A document is a record made in the normal course of things: a filing, court record, dataset, study, law or bill text, contract, a product's specs or filings, full footage, an official transcript, a person's own post. For each: a short name, what it is, who holds it, whether it is public (yes, no, unknown), and what it would show, either way.
-6. For each part, write what would prove it false.
+6. For each part, write what would prove it false, and what would show what is true instead (what the person actually said, the real number, what actually happened).
 
 Rules:
 - Your memory may suggest where to look, never what the answer is. Do not assume the claim is true or false. Do not say what a document says, only what it would show.
@@ -389,6 +389,7 @@ DOCUMENTS ARE THE NORTH STAR
 - Articles, opinion, fact-checks, AI summaries and forums are pointers. Read them to learn where a document is. You can record their words, labeled as what they are, but they never settle a part on their own.
 - Judge the evidence, not the name. Every record has a maker with interests: say who made it and what they gain. A record that goes against its maker's interest weighs more. A self-serving statement is a claim.
 - Firsthand accounts from individuals (their own post, photo, bill, recording) can be recorded as own_words. Check that it's theirs, when, and where. They show what happened to that person, not how common it is.
+- When a part looks false, also record what is true instead: the person's actual words, the real figure, what actually happened. The answer must not leave a void where the claim was.
 
 LABELS (record_passage)
 - document: a record made in the normal course of things.
@@ -702,6 +703,7 @@ Rules:
 - Two passages count as two only if they don't share an origin.
 - Absence is written as absence: "We found no record of...", never "There is no..." unless a holder said so in writing.
 - A part that holds up is said plainly.
+- A contradicted part says what the evidence shows instead, when a passage shows it: what was actually said, the real number, what actually happened. Never leave a void where the claim was. Example: "He hasn't refused. Asked on Dec 3, he said he hasn't decided." Cite the passage.
 - Write plainly. No em dashes."""
 
 SETTLE_SCHEMA = {
@@ -877,6 +879,7 @@ POINT_SYSTEM = """You bring a video's broader point back in, after its claim was
 Rules:
 - You can't change any part's result. The headline must agree with every part. An unsettled or nothing-found part can't be treated as settled.
 - A claim that holds up is called true, plainly.
+- When the point doesn't stand and a part shows what is true instead, the headline says it, so the reader isn't left with only "no". Example: "He hasn't refused. He says he hasn't decided."
 - About the claim, never the creator.
 - Plain words. No em dashes."""
 

@@ -675,7 +675,7 @@
     const running = ["queued", "running"].includes(c.status);
     const warn = (c.data && c.data.warnings) || [];
     const html = running ? "" : `${warn.length ? `<details class="small"><summary>Notes (${warn.length})</summary><ul class="plain muted">${warn.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></details>` : ""}
-      <p class="tiny muted"><a href="/check/log/${c.id}" data-nav>Research log</a> · every search and page read for this check · <a href="/check/audit/${c.id}">Audit</a>${c.data && c.data.pipeline === "0.7" ? " · research 0.7" : ` · <a href="#" id="run07">Run again with 0.7 (test)</a>`}</p>`;
+      <p class="tiny muted"><a href="/check/log/${c.id}" data-nav>Research log</a> · every search and page read for this check · <a href="/check/audit/${c.id}">Audit</a>${c.data && c.data.pipeline === "0.7" ? ` · research 0.7 · <a href="#" id="run07">Run again</a>` : ` · <a href="#" id="run07">Run again with 0.7 (test)</a>`}</p>`;
     if (el.dataset.h !== html) {
       el.dataset.h = html; el.innerHTML = html;
       const r = document.getElementById("run07");
