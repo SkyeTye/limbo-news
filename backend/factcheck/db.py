@@ -354,6 +354,13 @@ def list_checks(limit=100, archived=False):
             d = row(r)
             central = c.execute("select verdict, confidence, status, claim from claims where check_id=? and status not in ('opinion','unchecked') order by central desc, rank asc limit 1", (d["id"],)).fetchone()
             d["central"] = dict(central) if central else None
+            if d["central"] and (d.get("data") or {}).get("pipeline") == "0.7":  # 0.7 has no verdict: show the headline
+                try:
+                    h = c.execute("select json_extract(data, '$.v07.finding.is_it_true.headline') from claims where check_id=? "
+                                  "order by central desc, rank asc limit 1", (d["id"],)).fetchone()
+                    d["central"]["headline"] = (h[0] if h else "") or ""
+                except sqlite3.OperationalError:
+                    d["central"]["headline"] = ""
             d.pop("transcript", None)
             out.append(d)
         return out
@@ -582,6 +589,14 @@ def reorder_hops(claim_id, ordered_ids, drop_ids=()):
         order = [h for h in ordered_ids if h in live] + [h for h in live if h not in ordered_ids]
         for i, hid in enumerate(order, 1):
             c.execute("update hops set position=? where id=?", (i, hid))
+
+
+def set_chain(claim_id, ordered_ids):
+    """Make exactly these hops the live chain, in this order (used to keep the first trace when it ended better)."""
+    with conn() as c:
+        c.execute("update hops set dropped=1 where claim_id=?", (claim_id,))
+        for i, hid in enumerate(ordered_ids, 1):
+            c.execute("update hops set dropped=0, position=? where id=? and claim_id=?", (i, hid, claim_id))
 
 
 def chain_for(claim_id):

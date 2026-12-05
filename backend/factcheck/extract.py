@@ -101,3 +101,143 @@ def central_claim(packet, extracted):
         "type": extracted.get("type", "other"), "stated_source": extracted.get("stated_source", ""),
         "quote_verified": verified, "central": True, "rank": 1, "status": "queued",
     }
+
+
+# ======================================================================
+# SOP v0.7 · Step 2 (read on-screen text) and Step 3 (find the claim)
+# research/sop-v0.7.md. Used only when a check runs the 0.7 pipeline.
+# ======================================================================
+
+SCREEN_SYSTEM = """You read the text shown in still frames from a social video. Copy every piece of text on screen exactly as written: burned-in captions, headlines, screenshots of posts or articles, chart titles and numbers, signs, names. Keep spelling, numbers and line order.
+
+Rules:
+- Do not describe pictures. Do not add anything that is not written on screen.
+- Skip the app's own interface (like, share, follow buttons, the username bar).
+- If the same text stays on screen across several frames, list it once, at the first frame it appears.
+- "t" is the frame's label exactly as given (like 0:04).
+- If no frame has text, return an empty list."""
+
+SCREEN_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {
+        "t": {"type": "string", "description": "The frame's label, m:ss"},
+        "text": {"type": "string", "description": "The text exactly as shown"}}, "required": ["t", "text"]}}},
+    "required": ["items"],
+}
+
+
+def read_screen(frames):
+    """Step 2.5: the text on every still, with its time mark. Returns [{'t': 'm:ss', 'text': ...}]."""
+    if not frames:
+        return []
+    content = llm.images_content(frames, stamp) + [{"type": "text", "text": f"{len(frames)} frames, in order. Copy the text on screen."}]
+    out = llm.structured(config.SCREEN_MODEL, SCREEN_SYSTEM, content, "record_screen_text", SCREEN_SCHEMA, max_tokens=3000)
+    items = []
+    for it in out.get("items") or []:
+        text = (it.get("text") or "").strip()
+        if text and not any(text == x["text"] for x in items):
+            items.append({"t": str(it.get("t") or "").strip(), "text": text})
+    return items
+
+
+def screen_lines(items):
+    return "\n".join(f"[{x['t']}] {x['text']}" for x in items or [])
+
+
+SYSTEM_07 = """You are step 3 of a fact-checking tool. You read a short social video (still frames, the text read from them, the transcript, the caption) and find what it says. You do not judge whether anything is true.
+
+Do this in order:
+1. Read the speech and the on-screen text first, then the caption.
+2. Write the point: what a viewer would repeat to a friend after watching, in one sentence.
+3. Pick the one claim the point rests on most.
+4. Record that claim: the exact quote, a plain restatement, the stated source, where it was said, and the time mark.
+5. List other separate checkable claims as also_heard, in plain words, up to 5. They are not researched.
+
+What counts as the claim:
+- A checkable fact the message rests on: a number, an event, a quote, a study, a funding link, a clip's origin.
+- Not an opinion, a value judgment, a joke or a prediction.
+- If several lines say versions of the same thing, it is one claim. The most specific version wins (the one with the number, the name or the source).
+
+Rules:
+- Speech and on-screen text outrank the caption. Take the claim from the caption only when the video has neither, or the video points to it ("link in caption", "see caption").
+- "quote" is one continuous stretch of the creator's exact words, copied from the transcript, the on-screen text or the caption. Never join pieces with "..." or "…". Never fix grammar or spelling. Leave out time marks like [0:12].
+- "claim" says the same thing as the quote in plain words, 25 words or fewer, with names, numbers, places and dates filled in from the video. Not stronger, not weaker, not narrower. Keep the creator's hedges ("might", "may", "some").
+- "stated_source" is what the creator says it comes from ("a Harvard study", "Effort News"), or "" if they name nothing.
+- "where" is speech, on_screen or caption. "timestamp" is the m:ss where it is said or shown, "" if only in the caption.
+- If the video makes no checkable factual claim, set checkable to false and say why in why_not (one short sentence). Still write the point.
+- Use only what the video shows. Never add facts from memory.
+- Write plainly. No em dashes."""
+
+SCHEMA_07 = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string", "description": "Concrete label for the video, max 8 words"},
+        "point": {"type": "string", "description": "What a viewer would repeat to a friend, one sentence"},
+        "checkable": {"type": "boolean"},
+        "why_not": {"type": "string", "description": "Only when checkable is false"},
+        "quote": {"type": "string"},
+        "claim": {"type": "string"},
+        "timestamp": {"type": "string"},
+        "where": {"type": "string", "enum": ["speech", "on_screen", "caption"]},
+        "type": {"type": "string", "enum": CLAIM_TYPES},
+        "stated_source": {"type": "string"},
+        "also_heard": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["title", "point", "checkable", "quote", "claim", "timestamp", "where", "type", "stated_source", "also_heard"],
+}
+
+
+def build_content_07(packet, screen):
+    """Like build_content, plus the on-screen text read in step 2, as its own block."""
+    content, frames = build_content(packet)
+    text = content[-1]["text"].replace("\nFind the one central, checkable claim.", "")
+    text += "\n\nON-SCREEN TEXT (read from the stills, with time marks)\n" + (screen_lines(screen) or "(none)")
+    text += "\n\nFind the point and the one claim it rests on."
+    content[-1] = {"type": "text", "text": text}
+    return content, frames
+
+
+STITCH = re.compile(r"\.\.\.|…")
+
+
+def quote_found(packet, screen, quote):
+    """Where the quote appears word for word: 'transcript', 'caption', 'on_screen', or '' (time marks ignored)."""
+    q = _norm(quote)
+    if not q:
+        return ""
+    transcript = re.sub(r"\[\d{1,2}(?::\d{2}){1,2}\]", " ", packet.get("transcript", "") or "")
+    for where, text in (("transcript", transcript), ("caption", packet.get("caption", "") or ""),
+                        ("on_screen", " ".join(x["text"] for x in screen or []))):
+        if q in _norm(text):
+            return where
+    return ""
+
+
+def extract_07(packet, screen, content):
+    """Step 3. Returns (model answer, where the quote was found, tries). One redo when the quote isn't found word for word."""
+    out = llm.structured(config.FIND_MODEL, SYSTEM_07, content, "record_the_claim", SCHEMA_07, max_tokens=2500)
+    tries = 1
+    q = (out.get("quote") or "").strip()
+    found = quote_found(packet, screen, q) if not STITCH.search(q) else ""
+    if out.get("checkable", True) and q and not found:
+        problem = ("it joins pieces with an ellipsis" if STITCH.search(q)
+                   else "those words are not in the transcript, the on-screen text or the caption")
+        redo = content + [{"type": "text", "text": f"Your quote was: \"{q}\". It can't be used because {problem}. "
+                                                   "Copy one continuous stretch of the creator's exact words and answer again."}]
+        out = llm.structured(config.FIND_MODEL, SYSTEM_07, redo, "record_the_claim", SCHEMA_07, max_tokens=2500)
+        tries = 2
+        q = (out.get("quote") or "").strip()
+        found = quote_found(packet, screen, q) if not STITCH.search(q) else ""
+    return out, found, tries
+
+
+def central_claim_07(extracted, found):
+    q = (extracted.get("quote") or "").strip()
+    if not extracted.get("checkable", True) or not q or not (extracted.get("claim") or "").strip():
+        return None
+    return {
+        "quote": q, "claim": extracted["claim"].strip(), "timestamp": extracted.get("timestamp", ""),
+        "seconds": _secs(extracted.get("timestamp")), "where": extracted.get("where", "speech"),
+        "type": extracted.get("type", "other"), "stated_source": extracted.get("stated_source", ""),
+        "quote_verified": bool(found), "found_in": found, "central": True, "rank": 1, "status": "queued",
+    }

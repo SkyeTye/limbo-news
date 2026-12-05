@@ -201,7 +201,10 @@
     const running = ["queued", "running"].includes(c.status);
     const state = running ? `<span class="chip v-gray"><span class="spin"></span>${esc(c.step || "Queued")}</span>`
       : c.status === "error" ? `<span class="chip v-red">Could not check</span>`
-      : c.central && c.central.verdict ? chip(c.central.verdict) : `<span class="chip v-gray">No claim to check</span>`;
+      : c.central && c.central.verdict ? chip(c.central.verdict)
+      : c.central && c.central.headline ? `<span class="chip v-purple">0.7</span> <span class="small">${esc(c.central.headline)}</span>`
+      : c.central && c.data && c.data.pipeline === "0.7" ? `<span class="chip v-gray">${c.status === "partial" ? "Stopped early" : "Done"}</span>`
+      : `<span class="chip v-gray">No claim to check</span>`;
     const title = (c.central && c.central.claim) || c.title || c.url;
     return `<li class="sw" data-id="${c.id}" data-running="${running ? 1 : 0}">
       <div class="sw-actions">${archived
@@ -367,6 +370,7 @@
         <ol class="tl" id="tl"></ol>
       </section>
       <div id="cv-below">
+        <section class="cv-v07" id="cv-v07" hidden></section>
         <section class="cv-unknowns" id="cv-unknowns" hidden></section>
         <section class="cv-script" id="cv-script"></section>
         <footer class="cv-foot" id="cv-foot"></footer>
@@ -386,6 +390,7 @@
     renderHead(c);
     renderClaim(c, claim, first);
     renderTimeline(c, claim, first);
+    renderV07(c, claim, first);
     renderUnknowns(claim);
     renderTranscript(c, claim, first);
     renderFoot(c);
@@ -465,7 +470,26 @@
       </div>`;
   }
 
+  const ORIGIN = { origin_confirmed: ["Origin confirmed", "good"], earliest_found: ["Earliest source found", ""],
+    no_origin_found: ["No origin found", "bad"], no_single_origin: ["No single origin", ""] };
+  const is07 = (claim) => !!(claim && claim.data && claim.data.pipeline === "0.7");
+  function endHtml07(claim) {
+    const o = (claim.data.v07 || {}).origin || {};
+    const [label, cls] = ORIGIN[o.status] || [ENDLABEL[claim.ending] || "Done", ""];
+    const changed = (o.what_changed || []).map((m) => `<p class="cmp"><span class="mut">${esc(MUT[m.type] || "Changed")}</span>${esc(m.note)}</p>`).join("");
+    const failedTests = (o.failed || []).map((t) => ({ firsthand: "firsthand", nothing_earlier_cited: "nothing earlier cited", nothing_older: "nothing older", passage_matches: "passage matches" }[t] || t));
+    return `<div class="dot end ${cls}"></div>
+      <div class="nb">
+        <div class="nhead"><span class="src">${esc(label)}</span></div>
+        ${o.knowledge_from ? `<p class="bl">${esc(o.knowledge_from)}</p>` : claim.bottom_line ? `<p class="bl">${esc(claim.bottom_line)}</p>` : ""}
+        ${o.first_said_by ? `<p class="cmp">First said in public by ${esc(o.first_said_by)}</p>` : ""}
+        ${o.status === "earliest_found" && failedTests.length ? `<p class="tiny muted">Not confirmed as the origin. Tests it didn't pass: ${esc(failedTests.join(", "))}.</p>` : ""}
+        ${o.status ? (changed || (o.same ? `<p class="cmp"><span class="same">Same</span>The video's version matches it.</p>` : "")) : ""}
+      </div>`;
+  }
+
   function endHtml(claim) {
+    if (is07(claim) && claim.status !== "failed") return endHtml07(claim);
     const failed = claim.status === "failed";
     const cls = claim.ending === "origin_found" ? "good" : (["unsupported_assertion", "circular", "dead_end"].includes(claim.ending) ? "bad" : "");
     return `<div class="dot end ${cls}"></div>
@@ -537,7 +561,8 @@
       flip(below, () => b.remove());
     }
     // the end: where it started, then the verdict (shown last, after the steps)
-    if (!busy && claim.status !== "unchecked" && claim.status !== "opinion" && !view.endShown && (claim.ending || claim.status === "failed")) {
+    const originDone = is07(claim) && claim.data.v07 && claim.data.v07.origin;
+    if (!busy && claim.status !== "unchecked" && claim.status !== "opinion" && !view.endShown && (claim.ending || claim.status === "failed" || originDone)) {
       view.endShown = true;
       const e = document.createElement("li"); e.className = "node end"; e.innerHTML = endHtml(claim);
       flip(below, () => tl.appendChild(e));
@@ -545,6 +570,70 @@
       const rt = e.querySelector("#retrace");
       if (rt) rt.onclick = async () => { rt.disabled = true; try { await post(`/api/check/${c.id}/claims/${claim.id}/trace`); renderCheck(c.id); } catch (er) { toast(er.message); rt.disabled = false; } };
     }
+  }
+
+  // ---------- SOP v0.7: Is it true ----------
+  const RESULT_CLS = { documented: "v-green", contradicted: "v-red", reported_only: "v-amber", unsettled: "v-gray", nothing_found: "v-gray" };
+  const DOC_CLS = { found: "v-green", out_of_reach: "v-amber", not_found: "v-gray", doesnt_exist: "v-red", not_looked: "v-gray" };
+  const DOC_NAME = { found: "Found", out_of_reach: "Out of reach", not_found: "Not found", doesnt_exist: "Doesn't exist", not_looked: "Not looked for yet" };
+  const refs = (cites) => (cites || []).map((x) => `<a class="ref" href="#ref-${esc(x)}">${esc(x)}</a>`).join("");
+
+  function docsHtml(docs, live) {
+    return `<ul class="docs">${(docs || []).map((d) => `<li id="ref-${esc(d.id)}">
+      <div class="nhead"><span class="ref-id">${esc(d.id)}</span><b>${esc(d.name)}</b><span class="chip ${DOC_CLS[d.status] || "v-gray"}">${esc(DOC_NAME[d.status] || d.status_name || "")}</span>${d.unconfirmed ? `<span class="tag">Unconfirmed copy</span>` : ""}</div>
+      ${d.would_show ? `<p class="small muted">Would show: ${esc(d.would_show)}</p>` : ""}
+      ${!live && d.reason ? `<p class="small">${esc(d.reason)}</p>` : ""}
+      ${!live && d.status === "out_of_reach" && (d.holder || d.how_to_get) ? `<p class="small muted">${d.holder ? "Held by " + esc(d.holder) + ". " : ""}${esc(d.how_to_get || "")}</p>` : ""}
+      ${!live && d.status === "not_found" && d.searched ? `<p class="tiny muted">Searched: ${esc(d.searched)}</p>` : ""}</li>`).join("")}</ul>`;
+  }
+
+  function v07Building(claim) {
+    const v = claim.data.v07 || {}, p = claim.data.gather_progress || {};
+    const stg = claim.data.stage;
+    const steps = (p.steps || []).slice(-3);
+    return `<div class="label">Is it true</div>
+      <div class="building v7b"><div class="nhead"><span class="src shimmer-text">${stg === "answer" ? "Settling each part" : "Gathering the documents that would settle it"}</span>
+        ${p.docs_total ? `<span class="tag ghost">${p.docs_done || 0} of ${p.docs_total} documents · ${p.passages || 0} passages</span>` : ""}</div>
+        <ul class="acts">${steps.map((s) => `<li><span class="ai">${ACT_ICON[s.kind] || "·"}</span>${esc(s.text)}</li>`).join("")}</ul></div>
+      ${v.documents && v.documents.length ? `<div class="label sub">What would settle it</div>${docsHtml(v.documents, true)}` : ""}`;
+  }
+
+  function v07Finding(c, claim) {
+    const f = (claim.data.v07 || {}).finding;
+    const iit = f.is_it_true || {};
+    const how = (f.how_we_know || []).filter((h) => h.from !== "trace");  // the chain is already shown above, step by step
+    const chainN = (f.how_we_know || []).length - how.length;
+    return `<div class="label">Is it true</div>
+      ${iit.headline ? `<h2 class="headline">${esc(iit.headline)}</h2>` : ""}
+      <ol class="parts">${(iit.parts || []).map((p) => `<li>
+        <div class="nhead"><span class="chip ${RESULT_CLS[p.result] || "v-gray"}">${esc(p.result_name)}</span><span class="small muted">${esc(p.question)}</span></div>
+        ${p.line ? `<p class="pline">${esc(p.line)} ${refs(p.cites)}</p>` : ""}</li>`).join("")}</ol>
+      ${how.length || chainN ? `<div class="label sub">How we know</div>${chainN ? `<p class="tiny muted">The ${chainN} step${chainN > 1 ? "s" : ""} in Follow it back above, plus:</p>` : ""}<ol class="how">${how.map((h) => `<li id="ref-${esc(h.ref)}">
+        <div class="nhead"><span class="ref-id">${esc(h.ref)}</span><span class="src">${esc(h.name)}</span><span class="tag lab-${esc(h.label)}">${esc(h.label_name)}</span>${h.unconfirmed ? `<span class="tag">Unconfirmed copy</span>` : ""}</div>
+        ${h.title || h.date ? `<div class="hl">${esc(h.title)}${h.date ? ` · ${esc(day(h.date))}` : ""}</div>` : ""}
+        <blockquote class="q">“${esc(stripMd(h.passage))}”</blockquote>
+        ${h.tells ? `<p class="cmp">${esc(h.tells)}</p>` : ""}
+        ${h.maker ? `<p class="tiny muted">Made by ${esc(h.maker)}${h.maker_interest && !/^none/i.test(h.maker_interest) ? `. What they gain: ${esc(h.maker_interest)}` : ""}</p>` : ""}
+        <a class="readbtn" href="${esc(fragmentUrl(h))}" target="_blank" rel="noopener noreferrer" data-ev="open_live" data-src="${esc(h.source_id)}">Read it <span aria-hidden="true">↗</span></a></li>`).join("")}</ol>` : ""}
+      ${(f.what_would_settle_it || []).length ? `<div class="label sub">What would settle it</div>${docsHtml(f.what_would_settle_it)}` : ""}
+      ${(f.what_you_can_do || []).length ? `<div class="label sub">What you can do</div><ul class="plain small">${f.what_you_can_do.map((a) => `<li>${esc(a.text)} ${refs(a.cites)}</li>`).join("")}</ul>` : ""}
+      ${(f.keep_asking || []).length ? `<div class="label sub">Keep asking</div><ul class="plain small">${f.keep_asking.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}`;
+  }
+
+  function renderV07(c, claim, first) {
+    const el = document.getElementById("cv-v07");
+    if (!is07(claim)) { el.hidden = true; return; }
+    const v = claim.data.v07 || {};
+    let html = "";
+    if (v.finding) html = v07Finding(c, claim);
+    else if (claim.status === "researching") html = v07Building(claim);
+    else if (claim.data.stopped && v.documents) html = `<div class="label">Is it true</div><p class="small muted">The research stopped before it could settle this: ${esc(claim.data.stopped)}</p>${docsHtml(v.documents, true)}`;
+    if (!html) { el.hidden = true; return; }
+    if (el.dataset.h === html) return;
+    const wasHidden = el.hidden;
+    el.dataset.h = html; el.innerHTML = html; el.hidden = false;
+    el.querySelectorAll("[data-ev]").forEach((a) => a.addEventListener("click", () => event(c.id, { action: a.dataset.ev, claim_id: claim.id, source_id: a.dataset.src })));
+    if (wasHidden && !first) anim(el, { opacity: [0, 1], y: [10, 0] }, SPRING);
   }
 
   function renderUnknowns(claim) {
@@ -586,8 +675,13 @@
     const running = ["queued", "running"].includes(c.status);
     const warn = (c.data && c.data.warnings) || [];
     const html = running ? "" : `${warn.length ? `<details class="small"><summary>Notes (${warn.length})</summary><ul class="plain muted">${warn.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></details>` : ""}
-      <p class="tiny muted"><a href="/check/log/${c.id}" data-nav>Research log</a> · every search and page read for this check · <a href="/check/audit/${c.id}">Audit</a></p>`;
-    if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html; }
+      <p class="tiny muted"><a href="/check/log/${c.id}" data-nav>Research log</a> · every search and page read for this check · <a href="/check/audit/${c.id}">Audit</a>${c.data && c.data.pipeline === "0.7" ? " · research 0.7" : ` · <a href="#" id="run07">Run again with 0.7 (test)</a>`}</p>`;
+    if (el.dataset.h !== html) {
+      el.dataset.h = html; el.innerHTML = html;
+      const r = document.getElementById("run07");
+      if (r) r.onclick = async (e) => { e.preventDefault(); if (r.dataset.busy) return; r.dataset.busy = "1"; r.textContent = "Starting…";
+        try { const x = await post(`/api/check/${c.id}/retry`, { pipeline: "0.7" }); navigate(`/check/${x.id}`); } catch (er) { toast(er.message); r.textContent = "Run again with 0.7 (test)"; delete r.dataset.busy; } };
+    }
   }
 
   // ---------- saved source reader ----------

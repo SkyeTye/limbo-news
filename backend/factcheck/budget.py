@@ -117,6 +117,40 @@ def finish(check_id):
     """Drop the in-memory ledger once a check (or a re-trace) is over. The saved copy stays."""
     with _ledger_lock:
         _ledgers.pop(check_id, None)
+        _caps.pop(check_id, None)
+
+
+# ---------- a cap per check (SOP v0.7) ----------
+# A 0.7 check stops its paid calls once it has spent its cap, so one runaway check can't eat a test batch.
+_caps = {}
+
+
+def set_cap(check_id, usd):
+    if usd and usd > 0:
+        _caps[check_id] = float(usd)
+
+
+def spent(check_id):
+    """What this check has cost so far (in-memory ledger, else the saved copy)."""
+    with _ledger_lock:
+        led = _ledgers.get(check_id)
+        if led is not None:
+            return led["usd"]
+    return ((((db.get_check(check_id) or {}).get("data") or {}).get("cost") or {}).get("usd") or 0.0)
+
+
+def near_cap(check_id, share=0.85):
+    """True when a capped check has used most of its cap (agents are told to wrap up)."""
+    cap = _caps.get(check_id)
+    return bool(cap) and spent(check_id) >= cap * share
+
+
+def _ensure_cap():
+    sc = _scope.get()
+    cap = _caps.get(sc[0]) if sc and sc[0] else None
+    if cap and spent(sc[0]) >= cap:
+        raise BudgetError(f"This check reached its ${cap:.2f} cost cap, so it stopped early. "
+                          "Raise FACTCHECK_CHECK_CAP_USD in Railway to allow more.")
 
 
 def charge_claude(model, usage):
@@ -131,6 +165,7 @@ def groq_cost(seconds):
 
 
 def ensure_ai():
+    _ensure_cap()  # applies even with BUDGET_OFF, so tests exercise it
     if _off():
         return
     m = db.usage_get(_month())

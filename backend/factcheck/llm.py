@@ -42,7 +42,12 @@ def create(**kwargs):
     raise last
 
 
-def structured(model, system, content, tool_name, schema, max_tokens=4000):
+def _effort(effort):
+    """Effort (low, medium, high) for models that take it. Sent as extra_body so any SDK version passes it through."""
+    return {"extra_body": {"output_config": {"effort": effort}}} if effort else {}
+
+
+def structured(model, system, content, tool_name, schema, max_tokens=4000, effort=None):
     """Have Claude answer by calling one tool; return that tool's input.
     Newer models reject a forced tool_choice, so the tool is offered with
     tool_choice auto and Claude is told (and if needed, reminded) to call it."""
@@ -51,7 +56,7 @@ def structured(model, system, content, tool_name, schema, max_tokens=4000):
     messages = [{"role": "user", "content": content}]
     for attempt in range(3):
         resp = create(model=model, max_tokens=max_tokens, system=sys_text, tools=tools,
-                      tool_choice={"type": "auto"}, messages=messages)
+                      tool_choice={"type": "auto"}, messages=messages, **_effort(effort))
         for b in resp.content:
             if b.type == "tool_use" and b.name == tool_name:
                 return b.input
@@ -77,15 +82,16 @@ def _mark_cache(messages):
 
 
 def run_agent(model, system, user_prompt, tools, handle_tool, finish_tool, max_turns=30, nudge_at=6, max_tokens=6000, on_turn=None,
-              on_response=None):
+              on_response=None, effort=None, wrap_up=None):
     """Generic loop. handle_tool(name, input) -> (result_text, finished_payload_or_None).
     Stops when the finish tool is accepted, or after max_turns (returns None).
-    on_response(turn, resp), if given, sees each model reply (for the step log); it can never stop the loop."""
+    on_response(turn, resp), if given, sees each model reply (for the step log); it can never stop the loop.
+    wrap_up(), if given, returns a note to add after the tool results (e.g. the cost cap is near), or None."""
     messages = [{"role": "user", "content": [{"type": "text", "text": user_prompt}]}]
     sys_blocks = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     for turn in range(max_turns):
         _mark_cache(messages)
-        resp = create(model=model, max_tokens=max_tokens, system=sys_blocks, tools=tools, messages=messages)
+        resp = create(model=model, max_tokens=max_tokens, system=sys_blocks, tools=tools, messages=messages, **_effort(effort))
         if on_turn:
             on_turn(turn)
         if on_response:
@@ -113,7 +119,15 @@ def run_agent(model, system, user_prompt, tools, handle_tool, finish_tool, max_t
             messages.append({"role": "user", "content": [{"type": "text", "text": f"Call {finish_tool} now with what you have."}]})
             continue
         left = max_turns - turn - 1
-        if left <= nudge_at:
+        note = None
+        if wrap_up:
+            try:
+                note = wrap_up()
+            except Exception as e:
+                print("[llm] wrap_up failed:", e)
+        if note:
+            results.append({"type": "text", "text": note})
+        elif left <= nudge_at:
             results.append({"type": "text", "text": f"About {left} turns left. Record any hop you have verified, then call {finish_tool}."})
         messages.append({"role": "user", "content": results})
     return None

@@ -158,8 +158,10 @@ def create():
     if request.headers.get("X-Forwarded-Proto") == "https":
         origin = origin.replace("http://", "https://", 1)
     force = bool(body.get("force"))
+    want = "0.7" if str(body.get("pipeline") or "") == "0.7" else ""
     existing = db.find_check_by_url(url)
-    if existing and not force and existing["status"] != "error":
+    same_pipeline = not want or (existing and (existing.get("data") or {}).get("pipeline") == want)
+    if existing and not force and existing["status"] != "error" and same_pipeline:
         return jsonify({"ok": True, "id": existing["id"], "duplicate": True, "open_url": f"{origin}/check/{existing['id']}",
                         "message": "Already checked. Opening it."})
     try:
@@ -167,6 +169,8 @@ def create():
     except budget.BudgetError as e:
         return jsonify({"error": e.public}), 429
     cid = db.create_check(url, url, capture.platform_of(url), via="share" if body.get("via") == "share" else "app")
+    if want:
+        db.merge_check_data(cid, pipeline=want)
     pipeline.submit(("check", cid))
     return jsonify({"ok": True, "id": cid, "open_url": f"{origin}/check/{cid}",
                     "message": "Checking. Claims show up in about a minute, verdicts a few minutes later."})
@@ -229,7 +233,11 @@ def retry(cid):
         abort(404)
     if check["status"] in ("queued", "running"):
         return jsonify({"error": "Already running."}), 409
+    body = request.get_json(silent=True) or {}
+    want = str(body.get("pipeline") or (check.get("data") or {}).get("pipeline") or "")
     new_id = db.create_check(check["url"], check["clean_url"], check["platform"], via=check.get("via", "app"))
+    if want == "0.7":  # "Run again with 0.7": test the new research on a video already checked
+        db.merge_check_data(new_id, pipeline="0.7")
     pipeline.submit(("check", new_id))
     return jsonify({"ok": True, "id": new_id})
 
@@ -240,8 +248,10 @@ def trace_one(cid, claim_id):
     claim = db.get_claim(claim_id)
     if not claim or claim["check_id"] != cid:
         abort(404)
-    if claim["status"] in ("queued", "tracing"):
+    if claim["status"] in ("queued", "tracing", "researching"):
         return jsonify({"error": "Already running."}), 409
+    if (claim.get("data") or {}).get("pipeline") == "0.7":
+        return jsonify({"error": "This check used the 0.7 research. Run the whole check again instead."}), 409
     if claim["status"] in ("failed", "done", "stopped"):
         db.reorder_hops(claim_id, [], [h["id"] for h in db.hops_for(claim_id)])  # start a clean chain
     db.update_claim(claim_id, status="queued", verdict="", ending="", confidence="", bottom_line="")
@@ -313,14 +323,19 @@ def steps(cid):
     others = [{"id": o["id"], "status": o["status"], "created_at": o["created_at"], "version": (o.get("data") or {}).get("version", ""),
                "usd": ((o.get("data") or {}).get("cost") or {}).get("usd"), "this": o["id"] == cid}
               for o in db.checks_for_url(check.get("clean_url") or "")]
-    return jsonify({
+    resp = jsonify({
         "check": {"id": cid, "url": check.get("url"), "platform": check.get("platform"), "creator": check.get("creator"),
                   "title": check.get("title"), "status": check.get("status"), "error": check.get("error"),
                   "created_at": check.get("created_at"), "version": data.get("version", ""), "models": data.get("models", {}),
                   "cost": data.get("cost", {}), "no_claim": data.get("no_claim", ""), "claims": claims},
         "steps": rows, "unassigned": loose, "searches": db.searches_for(cid), "prompts": db.prompts_get(versions),
         "rules": steplog.RULES, "others": others,
+        "finding": [{"claim_id": c["id"], "v07": (c.get("data") or {}).get("v07")} for c in db.claims_for(cid)
+                    if (c.get("data") or {}).get("v07")],
     })
+    if request.args.get("download"):  # "Download" on the audit page: the whole record as a file to share for review
+        resp.headers["Content-Disposition"] = f'attachment; filename="limbo-check-{cid}.json"'
+    return resp
 
 
 @bp.route("/api/check/<cid>/frames/<name>")
@@ -363,7 +378,8 @@ def settings():
         "usage": budget.summary(),
         "library": db.library_stats(),
         "rabbit_hole": db.rabbit_hole_stats(),
-        "models": {"trace": config.TRACE_MODEL, "retry": config.RETRY_MODEL if config.OPUS_RETRY else "off"},
+        "models": {"trace": config.TRACE_MODEL, "retry": config.RETRY_MODEL if config.OPUS_RETRY else "off",
+                   "pipeline": config.PIPELINE, "check_cap_usd": config.CHECK_CAP_USD},
         "connections": {
             "claude": bool(config.anthropic_key()),
             "post_lookup": bool(config.scrape_key()),

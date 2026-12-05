@@ -41,6 +41,26 @@ CONTEXT_MODEL = os.environ.get("FACTCHECK_CONTEXT_MODEL", TRACE_MODEL)
 RETRY_MODEL = os.environ.get("FACTCHECK_RETRY_MODEL", TRACE_MODEL)
 OPUS_RETRY = _flag("FACTCHECK_OPUS_RETRY", True)  # the retry on/off switch (name kept so Railway settings still work)
 
+# ---------- SOP v0.7 (research/sop-v0.7.md) ----------
+# Which research process new checks use: "0.6.1" (Part 1 only) or "0.7" (both parts, 11 steps).
+# A check can also ask for one ("pipeline" when it's created), so 0.7 can be tested while 0.6.1 stays live.
+VERSION_07 = "0.7.0"
+PIPELINE = os.environ.get("FACTCHECK_PIPELINE", "0.6.1")
+# The strong baseline: generous budgets and strong models first, then trimmed with tests.
+SCREEN_MODEL = os.environ.get("FACTCHECK_SCREEN_MODEL", "claude-haiku-5-5")     # 2 · read on-screen text
+FIND_MODEL = os.environ.get("FACTCHECK_FIND_MODEL", "claude-sonnet-5-5")        # 3 · find the claim
+PLAN_MODEL = os.environ.get("FACTCHECK_PLAN_MODEL", "claude-opus-5-5")          # 4 · plan before searching
+ORIGIN_MODEL = os.environ.get("FACTCHECK_ORIGIN_MODEL", "claude-sonnet-5-5")    # 6 · confirm the origin
+GATHER_MODEL = os.environ.get("FACTCHECK_GATHER_MODEL", "claude-sonnet-5-5")    # 7 · gather the documents
+JUDGE_MODEL = os.environ.get("FACTCHECK_JUDGE_MODEL", "claude-opus-5-5")        # 8 · settle each part
+SUPPORT_MODEL = os.environ.get("FACTCHECK_SUPPORT_MODEL", "claude-sonnet-5-5")  # 8 · support check
+POINT_MODEL = os.environ.get("FACTCHECK_POINT_MODEL", "claude-opus-5-5")        # 9 · back to the point
+WRITE_MODEL = os.environ.get("FACTCHECK_WRITE_MODEL", "claude-sonnet-5-5")      # 10 · write the finding
+STRONG_EFFORT = os.environ.get("FACTCHECK_STRONG_EFFORT", "high")              # Opus defaults to medium; set it
+GATHER_READS = int(_num("FACTCHECK_GATHER_READS", 12))
+GATHER_SEARCHES = int(_num("FACTCHECK_GATHER_SEARCHES", 18))
+CHECK_CAP_USD = _num("FACTCHECK_CHECK_CAP_USD", 1.00)  # one 0.7 check stops its paid steps past this
+
 # Budgets per claim. The central claim gets the full budget, claims 2 and 3 get less.
 MAX_CLAIMS = 1  # v0.6: one central claim per video
 CENTRAL_HOPS = int(_num("FACTCHECK_CENTRAL_HOPS", 6))

@@ -262,3 +262,23 @@ details.cap { margin-top: 10px; }
   .dot.ripple span, .dot.ripple::before, .dot.ripple::after, .building, .shimmer-text, .skel i, .pulse::after { animation: none; }
   .shimmer-text { color: var(--ink); background: none; }
 }
+
+/* ---------- SOP v0.7: Is it true ---------- */
+.cv-v07 { display: flex; flex-direction: column; gap: 10px; margin-bottom: 22px; }
+.cv-v07 .label.sub { margin-top: 14px; }
+.headline { font-size: 22px; line-height: 1.3; letter-spacing: -0.01em; font-weight: 750; margin: 2px 0 0; text-wrap: balance; }
+.parts, .how, .docs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.parts li { padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.parts .nhead { align-items: center; }
+.pline { margin: 8px 0 0; font-size: 16px; line-height: 1.45; }
+.how li, .docs li { padding-bottom: 12px; border-bottom: 1px solid var(--line-2); }
+.how li:last-child, .docs li:last-child { border-bottom: 0; }
+.docs li p { margin: 4px 0 0; }
+.ref { font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--ink-2); background: var(--gray-bg); padding: 1px 5px; border-radius: 5px; text-decoration: none; margin-left: 2px; vertical-align: 1px; }
+.ref-id { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--ink-3); }
+.tag.lab-document { color: var(--green); }
+.tag.lab-own_words { color: var(--purple); }
+.tag.lab-claim { color: var(--red); }
+:target { scroll-margin-top: 80px; }
+.how li:target, .docs li:target { background: var(--mark); border-radius: 10px; }
+.v7b { padding: 12px 14px; border: 1px dashed var(--line); border-radius: 12px; }

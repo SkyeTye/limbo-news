@@ -134,22 +134,26 @@
   const STEP = {
     intake: { label: "Intake", stage: "Claim", what: "Checks the daily limit and the budget before anything is paid for." },
     capture: { label: "Capture", stage: "Claim", what: "Fetches the post, the transcript, the caption and still frames." },
-    find_claim: { label: "Find the claim", stage: "Claim", what: "Finds the one central, checkable claim. It does not judge if it's true." },
-    plan: { label: "Plan blind", stage: "Claim", what: "Lists what would settle the claim, before any search." },
+    read_screen: { label: "Read on-screen text", stage: "Claim", what: "Reads the text on every still and saves it with its time mark." },
+    find_claim: { label: "Find the claim", stage: "Claim", what: "Finds the point, then the one checkable claim it rests on. It does not judge if it's true." },
+    plan: { label: "Plan blind", stage: "Claim", what: "Splits the claim into parts and names the documents that would settle each one, before any search." },
     trace: { label: "Trace", stage: "Who said it", what: "Follows the claim from the video back to where it started, one receipt at a time." },
     decide_retry: { label: "Retry?", stage: "Who said it", what: "Checks how the first trace ended. Any rule that fails here starts the retry." },
     result: { label: "Result", stage: "Who said it", what: "Saves the final answer. When there was a retry, its answer replaces the first." },
+    keep_better: { label: "Keep the better ending", stage: "Who said it", what: "When there was a retry, keeps whichever trace ended better, not always the retry." },
     confirm_origin: { label: "Confirm the origin", stage: "Who said it", what: "Runs the four origin tests." },
     gather_docs: { label: "Gather the documents", stage: "Is it true", what: "Finds the documents that would settle each part." },
-    settle: { label: "Settle each part", stage: "Is it true", what: "Settles each part from the documents' own words." },
+    settle: { label: "Settle each part", stage: "Is it true", what: "A judge that sees only the passages and document statuses settles each part." },
+    support_check: { label: "Support check", stage: "Is it true", what: "A separate check that each cited passage supports its line. A line that fails is removed." },
     point: { label: "Back to the point", stage: "Answer", what: "Brings back the creator's broader point without overriding the parts." },
-    write: { label: "Write the finding", stage: "Answer", what: "Writes the headline and the parts." },
+    headline_check: { label: "Headline check", stage: "Answer", what: "Compares the headline with every part. If it contradicts one, the parts-only headline is used." },
+    write: { label: "Write the finding", stage: "Answer", what: "Assembles the finding and writes what you can do and what to keep asking." },
     final_checks: { label: "Final checks", stage: "Answer", what: "Checks the finding against every rule before it is shown." },
     _loose: { label: "Other tool calls", stage: "Other", what: "Tool calls that were not logged under a step." },
     _log: { label: "Research log", stage: "Research log", what: "Every tool call this check made, in order. It ran before step records existed, so there are no steps or rules." },
   };
   const STAGE_NOTE = { "Who said it": "In 0.6.1 one tracer answers both who said it and whether it's true." };
-  const stepLabel = (s) => (STEP[s.name] || { label: s.name }).label + (s.name === "trace" && s.attempt > 1 ? ", retry" : "");
+  const stepLabel = (s) => (STEP[s.name] || { label: s.name }).label + (s.attempt > 1 ? (s.name === "trace" ? ", retry" : ", again") : "");
 
   const FAIL_TITLE = {
     receipt_word_for_word: "A passage was rejected by the receipt check",
@@ -309,7 +313,7 @@
     $("app").innerHTML = `
       <header class="top">
         <div style="min-width:0">
-          <div class="label">Audit · <a href="/check/${encodeURIComponent(cid)}">back to the check</a></div>
+          <div class="label">Audit · <a href="/check/${encodeURIComponent(cid)}">back to the check</a> · <a href="/api/check/${encodeURIComponent(cid)}/steps?download=1">Download</a></div>
           <h1>${esc(c.title || (c.claims[0] || {}).claim || c.url || "Untitled check")}</h1>
           <div class="muted" style="font-size:13px">${esc(c.creator || host(c.url))} · ${esc(when(c.created_at))} · version ${esc(c.version || "n/a")} · ${esc(c.status)}${c.error ? ` · <span class="bad">${esc(c.error)}</span>` : ""}</div>
         </div>
@@ -336,7 +340,7 @@
     let stage = null;
     D.view.forEach((s) => {
       const st = (STEP[s.name] || { stage: "Other" }).stage;
-      if (st !== stage) { stage = st; html += `<div class="stage"><div class="label">${esc(st)}</div>${STAGE_NOTE[st] && D.steps.length ? `<div class="note">${esc(STAGE_NOTE[st])}</div>` : ""}</div>`; }
+      if (st !== stage) { stage = st; html += `<div class="stage"><div class="label">${esc(st)}</div>${STAGE_NOTE[st] && D.steps.length && !String(D.check.version || "").startsWith("0.7") ? `<div class="note">${esc(STAGE_NOTE[st])}</div>` : ""}</div>`; }
       const isOpen = open.has(s.id);
       html += `<div class="node step ${selKey === "s" + s.id ? "sel" : ""}" data-key="s${s.id}">${stepIcon(s)}<span class="nm">${esc(stepLabel(s))}</span>
         <span class="meta">${s.flagged ? `<span class="flag">${s.flagged} flagged</span> · ` : ""}${s.synthetic ? `${s.events.length} calls` : `${usd(s.usd)} · ${dur(s.ms)}`}${s.events.length ? ` ${isOpen ? "▾" : "▸"}` : ""}</span></div>`;
