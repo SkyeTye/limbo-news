@@ -226,6 +226,26 @@ create table if not exists prompts (
   text text not null,
   first_seen text not null
 );
+-- iPhone app access: invite codes Skye makes, each traded once for a device token.
+-- Only hashes are stored, so a copy of the database can't be used to sign in.
+create table if not exists app_invites (
+  id text primary key,
+  name text not null,
+  code_hash text not null unique,
+  admin integer default 0,
+  created_at text not null,
+  redeemed_at text default '',
+  revoked integer default 0
+);
+create table if not exists app_devices (
+  id text primary key,
+  invite_id text not null,
+  token_hash text not null unique,
+  device text default '',
+  created_at text not null,
+  last_seen text default '',
+  revoked integer default 0
+);
 """
 
 FTS = """
@@ -801,3 +821,83 @@ def prompts_get(versions):
     with conn() as c:
         rows = c.execute(f"select version, name, text from prompts where version in ({','.join('?' * len(versions))})", versions).fetchall()
     return {r["version"]: {"name": r["name"], "text": r["text"]} for r in rows}
+
+
+# ---------- iPhone app access ----------
+
+_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
+
+
+def _hash(secret):
+    return hashlib.sha256(("limbo-app:" + secret).encode()).hexdigest()
+
+
+def _norm_code(code):
+    return re.sub(r"[^A-Z0-9]", "", (code or "").upper())
+
+
+def create_invite(name, admin=False):
+    """Returns (invite_id, code). The code is shown once; only its hash is kept."""
+    import secrets
+    raw = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(8))
+    iid = new_id(8)
+    with conn() as c:
+        c.execute("insert into app_invites (id, name, code_hash, admin, created_at) values (?,?,?,?,?)",
+                  (iid, (name or "Tester").strip()[:60], _hash(raw), 1 if admin else 0, now()))
+    return iid, raw[:4] + "-" + raw[4:]
+
+
+def redeem_invite(code, device=""):
+    """Trade an unused invite code for a device token. Returns (token, invite) or (None, None)."""
+    import secrets
+    h = _hash(_norm_code(code))
+    with conn() as c:
+        inv = c.execute("select * from app_invites where code_hash=? and revoked=0 and coalesce(redeemed_at,'')=''", (h,)).fetchone()
+        if not inv:
+            return None, None
+        token = secrets.token_urlsafe(32)
+        t = now()
+        cur = c.execute("update app_invites set redeemed_at=? where id=? and coalesce(redeemed_at,'')=''", (t, inv["id"]))
+        if cur.rowcount != 1:  # someone redeemed it a moment ago
+            return None, None
+        c.execute("insert into app_devices (id, invite_id, token_hash, device, created_at, last_seen) values (?,?,?,?,?,?)",
+                  (new_id(10), inv["id"], _hash(token), (device or "")[:80], t, t))
+        return token, dict(inv)
+
+
+def app_device_for_token(token):
+    """The device and its invite for a token, or None if unknown or revoked."""
+    if not token or len(token) < 20:
+        return None
+    with conn() as c:
+        r = c.execute("select d.id, d.invite_id, d.device, d.last_seen, i.name, i.admin from app_devices d "
+                      "join app_invites i on i.id=d.invite_id where d.token_hash=? and d.revoked=0 and i.revoked=0",
+                      (_hash(token),)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        t = now()
+        if (d.get("last_seen") or "")[:13] != t[:13]:  # at most one write an hour
+            c.execute("update app_devices set last_seen=? where id=?", (t, d["id"]))
+        d["admin"] = bool(d["admin"])
+        return d
+
+
+def list_invites():
+    with conn() as c:
+        rows = c.execute("select i.id, i.name, i.admin, i.created_at, i.redeemed_at, i.revoked, "
+                         "max(d.last_seen) as last_seen, max(d.device) as device from app_invites i "
+                         "left join app_devices d on d.invite_id=i.id group by i.id order by i.created_at desc").fetchall()
+        return [{**dict(r), "admin": bool(r["admin"]), "revoked": bool(r["revoked"])} for r in rows]
+
+
+def revoke_invite(invite_id):
+    with conn() as c:
+        n = c.execute("update app_invites set revoked=1 where id=?", (invite_id,)).rowcount
+        c.execute("update app_devices set revoked=1 where invite_id=?", (invite_id,))
+        return n == 1
+
+
+def revoke_device(device_id):
+    with conn() as c:
+        c.execute("update app_devices set revoked=1 where id=?", (device_id,))

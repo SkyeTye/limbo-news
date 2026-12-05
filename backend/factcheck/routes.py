@@ -6,6 +6,9 @@ Security (basic, as decided 2026-10-30):
   shown on screen unless you tap Show, so screen recordings don't leak it.
   Changing the password replaces the token and signs everyone out.
 - noindex headers + robots.txt so search engines skip it. Daily check limit in budget.py.
+- The iPhone app signs in with an invite code (made under Settings > App testers), traded once
+  for a device token sent as "Authorization: Bearer <token>". App tokens can read checks and
+  start them; deleting and archiving need an admin invite; Settings and invites need the password.
 """
 import hashlib
 import hmac
@@ -14,7 +17,7 @@ import time
 from collections import defaultdict, deque
 from datetime import timedelta
 
-from flask import Blueprint, abort, jsonify, request, send_file, send_from_directory, session
+from flask import Blueprint, abort, g, jsonify, request, send_file, send_from_directory, session
 
 from . import budget, capture, config, db, pipeline, steplog
 
@@ -61,7 +64,32 @@ def _token_ok():
     return bool(tok) and hmac.compare_digest(got, tok)
 
 
+def _app_device():
+    """The iPhone app's device for this request's Bearer token, or None. The Shortcut's token is not an app token."""
+    if "app_device" not in g:
+        got = (request.headers.get("Authorization") or "").replace("Bearer ", "").strip()
+        tok = ingest_token()
+        g.app_device = None if (not got or (tok and hmac.compare_digest(got, tok))) else db.app_device_for_token(got)
+    return g.app_device
+
+
 def _require():
+    """Signed in on the website, or the iPhone app."""
+    if not config.password():
+        abort(503, "The fact-checker is off until FACTCHECK_PASSWORD is set in Railway.")
+    if not (_authed() or _app_device()):
+        abort(401)
+
+
+def _require_admin():
+    """Signed in on the website, or the app with an admin invite (deleting and archiving)."""
+    _require()
+    if not _authed() and not (_app_device() or {}).get("admin"):
+        abort(403)
+
+
+def _require_web():
+    """Signed in on the website with the password. Never the app (Settings holds the Shortcut's token)."""
     if not config.password():
         abort(503, "The fact-checker is off until FACTCHECK_PASSWORD is set in Railway.")
     if not _authed():
@@ -85,6 +113,11 @@ def _noindex(resp):
 @bp.errorhandler(401)
 def _e401(e):
     return jsonify({"error": "Sign in first.", "auth": False}), 401
+
+
+@bp.errorhandler(403)
+def _e403(e):
+    return jsonify({"error": "Your invite can't do that."}), 403
 
 
 @bp.route("/robots.txt")
@@ -145,7 +178,7 @@ def audit_page(cid):
 
 @bp.route("/api/check", methods=["POST"])
 def create():
-    if not (_authed() or _token_ok()):
+    if not (_authed() or _token_ok() or (config.password() and _app_device())):
         if not config.password():
             return jsonify({"error": "Set FACTCHECK_PASSWORD in Railway first."}), 503
         return jsonify({"error": "Not signed in (or the Shortcut's Authorization value is wrong)."}), 401
@@ -171,6 +204,8 @@ def create():
     cid = db.create_check(url, url, capture.platform_of(url), via="share" if body.get("via") == "share" else "app")
     if want:
         db.merge_check_data(cid, pipeline=want)
+    if _app_device():  # who started it, for their list and notifications later
+        db.merge_check_data(cid, by=_app_device()["invite_id"])
     pipeline.submit(("check", cid))
     return jsonify({"ok": True, "id": cid, "open_url": f"{origin}/check/{cid}",
                     "message": "Checking. Claims show up in about a minute, verdicts a few minutes later."})
@@ -186,7 +221,7 @@ def list_checks():
 
 @bp.route("/api/check/<cid>/archive", methods=["POST"])
 def archive(cid):
-    _require()
+    _require_admin()
     if not db.get_check(cid):
         abort(404)
     archived = (request.get_json(silent=True) or {}).get("archived", True)
@@ -196,7 +231,7 @@ def archive(cid):
 
 @bp.route("/api/check/<cid>", methods=["DELETE"])
 def delete(cid):
-    _require()
+    _require_admin()
     check = db.get_check(cid)
     if not check:
         abort(404)
@@ -368,7 +403,7 @@ def source_file(sid):
 
 @bp.route("/api/check/settings")
 def settings():
-    _require()
+    _require_web()
     origin = request.host_url.rstrip("/")
     if request.headers.get("X-Forwarded-Proto") == "https":
         origin = origin.replace("http://", "https://", 1)
@@ -389,3 +424,66 @@ def settings():
             "persistent_storage": config.DATA_DIR_IS_PERSISTENT,
         },
     })
+
+
+# ---------- iPhone app access ----------
+
+@bp.route("/api/app/redeem", methods=["POST"])
+def app_redeem():
+    """The app trades a one-time invite code for its device token."""
+    if not config.password():
+        return jsonify({"error": "The checker isn't set up yet."}), 503
+    q = _fails[_ip()]
+    while q and q[0] < time.time() - 900:
+        q.popleft()
+    if len(q) >= 8:
+        return jsonify({"error": "Too many tries. Wait 15 minutes."}), 429
+    b = request.get_json(silent=True) or {}
+    token, inv = db.redeem_invite(str(b.get("code") or ""), str(b.get("device") or ""))
+    if not token:
+        q.append(time.time())
+        time.sleep(0.6)
+        return jsonify({"error": "That code doesn't work. It may be used already."}), 401
+    return jsonify({"ok": True, "token": token, "name": inv["name"], "admin": bool(inv["admin"])})
+
+
+@bp.route("/api/app/me")
+def app_me():
+    _require()
+    d = _app_device() or {"name": "Website", "admin": True}
+    u = budget.summary()  # testers share the daily check limit, so the app can warn before it runs out
+    return jsonify({"name": d["name"], "admin": d["admin"], "checks_today": u["today"]["checks"],
+                    "daily_limit": u["limits"]["checks_per_day"]})
+
+
+@bp.route("/api/app/signout", methods=["POST"])
+def app_signout():
+    d = _app_device()
+    if d:
+        db.revoke_device(d["id"])
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/app/invites")
+def app_invites():
+    _require_web()
+    return jsonify({"invites": db.list_invites()})
+
+
+@bp.route("/api/app/invites", methods=["POST"])
+def app_invite_create():
+    _require_web()
+    b = request.get_json(silent=True) or {}
+    name = str(b.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "Give the tester a name."}), 400
+    iid, code = db.create_invite(name, admin=bool(b.get("admin")))
+    return jsonify({"ok": True, "id": iid, "code": code})
+
+
+@bp.route("/api/app/invites/<iid>/revoke", methods=["POST"])
+def app_invite_revoke(iid):
+    _require_web()
+    if not db.revoke_invite(iid):
+        abort(404)
+    return jsonify({"ok": True})

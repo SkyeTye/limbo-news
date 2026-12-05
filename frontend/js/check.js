@@ -757,6 +757,13 @@
         <p class="small"><b>Home screen:</b> in Safari tap Share → <b>Add to Home Screen</b> to open Fact Check like an app.</p>
         <p class="small"><b>Android:</b> install it from Chrome's menu (Add to Home screen). It then shows up in the share sheet.</p>
       </section>
+      <section class="card stack"><h2>App testers</h2>
+        <p class="small">Each person gets a one-time code to sign in to the Limbo iPhone app. Everyone shares the daily check limit.</p>
+        <div class="copyrow"><input id="tname" placeholder="Name"><button class="btn sm" id="tmake">Make code</button></div>
+        <label class="small"><input type="checkbox" id="tadmin"> Can delete and archive checks (for you)</label>
+        <div id="tcode"></div>
+        <ul class="small stack" id="tlist" style="list-style:none;padding:0;margin:0"></ul>
+      </section>
       <section class="card stack"><h2>Rabbit hole depth</h2>
         <p class="small muted">The success metric: do people follow the receipts, or stop at the verdict?</p>
         <div class="kv"><span>Checks finished</span><b>${rh.checks}</b><span>Opened at least one receipt</span><b>${rh.opened_any_receipt}</b>
@@ -778,7 +785,29 @@
         <p class="tiny muted">Tracer: ${esc(s.models.trace)} · retry on a bad central trace: ${esc(s.models.retry)}</p></section>
       <button class="btn line" id="logout">Sign out</button></div>`;
     document.getElementById("show").onclick = (e) => { const t = document.getElementById("tok"); t.type = t.type === "password" ? "text" : "password"; e.target.textContent = t.type === "password" ? "Show" : "Hide"; };
-    $app.querySelectorAll("[data-copy]").forEach((b) => b.onclick = async () => { const v = document.getElementById(b.dataset.copy).value; try { await navigator.clipboard.writeText(v); toast("Copied"); } catch { toast("Copy failed"); } });
+    const bindCopy = () => $app.querySelectorAll("[data-copy]").forEach((b) => b.onclick = async () => { const v = document.getElementById(b.dataset.copy).value; try { await navigator.clipboard.writeText(v); toast("Copied"); } catch { toast("Copy failed"); } });
+    bindCopy();
+    async function loadTesters() {
+      let r; try { r = await api("/api/app/invites"); } catch { return; }
+      const el = document.getElementById("tlist"); if (!el) return;
+      const state = (i) => i.revoked ? "removed" : i.redeemed_at ? `signed in ${day(i.redeemed_at)}${i.last_seen ? `, last seen ${day(i.last_seen)}` : ""}` : "code not used yet";
+      el.innerHTML = r.invites.length ? r.invites.map((i) => `<li><b>${esc(i.name)}</b>${i.admin ? " · admin" : ""} · <span class="muted">${esc(state(i))}</span>
+        ${i.revoked ? "" : ` <button class="btn sm line" data-revoke="${esc(i.id)}">Remove</button>`}</li>`).join("") : `<li class="muted">No testers yet.</li>`;
+      el.querySelectorAll("[data-revoke]").forEach((b) => b.onclick = async () => { try { await post(`/api/app/invites/${b.dataset.revoke}/revoke`); toast("Removed. Their app is signed out."); } catch (e) { toast(e.message); } loadTesters(); });
+    }
+    loadTesters();
+    document.getElementById("tmake").onclick = async () => {
+      const name = document.getElementById("tname").value.trim();
+      if (!name) return toast("Add a name first");
+      try {
+        const r = await post("/api/app/invites", { name, admin: document.getElementById("tadmin").checked });
+        document.getElementById("tcode").innerHTML = `<div class="copyrow"><input readonly id="tcodev" value="${esc(r.code)}"><button class="btn sm line" data-copy="tcodev">Copy</button></div>
+          <p class="tiny muted">Shown once. It works on one phone. Send it to ${esc(name)} privately.</p>`;
+        bindCopy();
+        document.getElementById("tname").value = ""; document.getElementById("tadmin").checked = false;
+        loadTesters();
+      } catch (e) { toast(e.message); }
+    };
     document.getElementById("logout").onclick = async () => { await post("/api/check/logout"); route(); };
   }
 
