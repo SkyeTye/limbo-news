@@ -389,6 +389,9 @@ def list_checks(limit=100, archived=False):
                     p = c.execute("select json_extract(data, '$.v07.finding.is_it_true.parts') from claims where check_id=? "
                                   "order by central desc, rank asc limit 1", (d["id"],)).fetchone()
                     d["central"]["parts"] = [x.get("result", "") for x in json.loads(p[0] or "[]")] if p and p[0] else []
+                    t = c.execute("select json_extract(data, '$.v07.finding.topic') from claims where check_id=? "
+                                  "order by central desc, rank asc limit 1", (d["id"],)).fetchone()
+                    d["central"]["topic"] = (t[0] if t else "") or ""
                 except (sqlite3.OperationalError, ValueError):
                     d["central"]["headline"] = ""
             d.pop("transcript", None)

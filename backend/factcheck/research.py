@@ -56,7 +56,8 @@ HEADLINE_WORDS = 12   # Step 9's headline; the rest of "Is it true" (40 words) g
 IS_IT_TRUE_WORDS = 40
 # SOP 0.7.2: every word the reader sees is written for a beginner.
 BEGINNER = """
-- Write for a beginner who has never heard of the people, places, agencies or terms involved. The first time an organization, law or acronym comes up, use its full name and say in a few words what it is ("the Georgia Bureau of Investigation, the state's investigative police", never just "GBI"). After that, a short name is fine. Say what a term means instead of using it ("searched his license plate", not "ran an LPR query"). Sources use insider words; the reader doesn't. Exact passages are never changed."""
+- Write for a beginner who has never heard of the people, places, agencies or terms involved. The first time an organization, law or acronym comes up, use its full name and say in a few words what it is ("the Georgia Bureau of Investigation, the state's investigative police", never just "GBI"). After that, a short name is fine. Say what a term means instead of using it ("searched his license plate", not "ran an LPR query"). Sources use insider words; the reader doesn't. Exact passages are never changed.
+- Say who did each thing. No passive voice that hides who acted or who didn't see something: "We didn't see the letter itself", not "the letter itself was not seen"."""
 CLAIM_WORDS = 25
 
 steplog.define({
@@ -68,6 +69,8 @@ steplog.define({
     "every_part_has_disproof": ("Every part says what would prove it false.", "code"),
     "documents_tied_to_parts": ("Every document is tied to a part.", "code"),
     "short_wording": ("Part questions are 12 words or fewer; document names 6 or fewer; what a document would show 15 or fewer.", "code"),
+    "questions_short_and_researchable": ("Keep-asking questions are 12 words or fewer, about facts on record, never addressed to a person.", "code"),
+    "no_code_passage": ("Evidence is words people wrote, never code, search syntax or markup.", "code"),
     # 6 · origin
     "origin_test_firsthand": ("Firsthand: the bottom step's author measured, witnessed, said or issued it.", "model"),
     "origin_test_nothing_earlier_cited": ("Nothing earlier cited: it cites nothing earlier for this claim, or what it cites doesn't contain it.", "model"),
@@ -118,6 +121,41 @@ steplog.define({
 
 def words(s):
     return len(re.findall(r"\w+", s or ""))
+
+
+_CODE = re.compile(r'[{\[]\s*"\w+"\s*:|"\s*:\s*[{\[]|</?[a-z][\w-]*(\s[^>]*)?>|\bfunction\s*\(|=>|&&|\|\|')
+
+
+def looks_like_code(s):
+    """Search syntax, JSON or markup, not words a person wrote."""
+    s = s or ""
+    if _CODE.search(s):
+        return True
+    sym = sum(ch in '{}[]<>=;"\\|' for ch in s)
+    return len(s) > 0 and sym / len(s) > 0.06
+
+
+_TOPIC_WORDS = [
+    ("Policing and safety", r"police|sheriff|flock|license plate|surveillance camera|crime|arrest|shooting|gun"),
+    ("Immigration", r"immigra|ice\b|deport|border|asylum|migrant|visa"),
+    ("Politics and elections", r"elect|vote|ballot|campaign|congress|senat|president|trump|biden|democrat|republican|governor|mayor"),
+    ("Government and law", r"court|law\b|lawsuit|judge|bill\b|city council|agency|regulat|federal|supreme"),
+    ("Health", r"health|vaccin|disease|drug|doctor|hospital|cancer|covid|medic|diet|food"),
+    ("Money and jobs", r"tax|price|inflation|wage|job|econom|tariff|stock|rent|housing|debt|bank"),
+    ("Science and climate", r"climate|science|study|research|weather|environment|energy|oil|emission"),
+    ("Tech and privacy", r"\bai\b|tech|app\b|data|privacy|tiktok|google|meta|apple|phone|internet|track"),
+    ("World", r"china|russia|ukraine|israel|gaza|iran|war\b|nato|un\b|europe"),
+    ("Culture and media", r"movie|music|celebrit|news|media|sport|game|show\b"),
+]
+
+
+def guess_topic(text):
+    """A free fallback for checks made before topics existed."""
+    t = (text or "").lower()
+    for name, pat in _TOPIC_WORDS:
+        if re.search(pat, t):
+            return name
+    return "Other"
 
 
 def no_dash(s):
@@ -413,6 +451,8 @@ DOCUMENTS ARE THE NORTH STAR
 - Judge the evidence, not the name. Every record has a maker with interests: say who made it and what they gain. A record that goes against its maker's interest weighs more. A self-serving statement is a claim.
 - Firsthand accounts from individuals (their own post, photo, bill, recording) can be recorded as own_words. Check that it's theirs, when, and where. They show what happened to that person, not how common it is.
 - When a part looks false, also record what is true instead: the person's actual words, the real figure, what actually happened. The answer must not leave a void where the claim was.
+- Record words people wrote, never code. Search syntax, JSON, page markup or a search API's query is not evidence. Open the record it points to and record its text.
+- In tells and reasons, name who did each thing. Never hide the actor behind passive voice. Write "We didn't see the letter itself", not "the letter itself was not seen". Write "The city says it sent a letter", not "a letter was sent".
 
 LABELS (record_passage)
 - document: a record made in the normal course of things.
@@ -455,7 +495,7 @@ GATHER_TOOLS = [t for t in TRACE_TOOLS if t["name"] in ("search_library", "read_
          "label": {"type": "string", "enum": LABELS},
          "doc_id": {"type": "string", "description": "The planned document this source is (like D2), or ''"},
          "source_name": {"type": "string", "description": "Short name of who published it, like 'FCC' or 'Reuters'"},
-         "tells": {"type": "string", "description": "One line, 25 words or fewer: what this tells us about the part"},
+         "tells": {"type": "string", "description": "One line, 25 words or fewer: what this tells us about the part. Name who did each thing (we, the city, the company); no passive voice that hides who"},
          "maker": {"type": "string", "description": "Who made the record"},
          "maker_interest": {"type": "string", "description": "What the maker gains from it, or 'none clear'"}},
          "required": ["source_id", "passage", "part_ids", "label", "doc_id", "source_name", "tells", "maker", "maker_interest"]}},
@@ -484,6 +524,7 @@ GATHER_TOOLS = [t for t in TRACE_TOOLS if t["name"] in ("search_library", "read_
 _GATHER_EVENTS = [
     ("record_passage", "REJECTED: unknown source_id", "source_was_read", False),
     ("record_passage", "REJECTED: the passage must be", "gather_passage_5_to_80", False),
+    ("record_passage", "REJECTED: that looks like code", "no_code_passage", False),
     ("record_passage", "REJECTED: no known part", "gather_known_part", False),
     ("record_passage", "REJECTED: a fact-check site", "no_factcheck_document", False),
     ("record_passage", "REJECTED by the receipt check", "gather_passage_word_for_word", False),
@@ -569,6 +610,9 @@ class Gather(Trace):
         src = db.get_source(source_id)
         if not src:
             return "REJECTED: unknown source_id. Read the source first.", None
+        if looks_like_code(passage):
+            return ("REJECTED: that looks like code or search syntax, not words a person wrote. "
+                    "Open the record it points to and record its own text."), None
         n = words(passage)
         if n < 5 or n > 80:
             return f"REJECTED: the passage must be 5 to 80 words (it is {n}).", None
@@ -976,8 +1020,26 @@ def back_to_point(check, claim, R, point):
 # Step 10 · Write the finding
 # =====================================================================
 
+TOPICS = ["Politics and elections", "Government and law", "Policing and safety", "Money and jobs", "Health",
+          "Science and climate", "Tech and privacy", "Immigration", "World", "Culture and media", "Other"]
+
+
+def ask_problems(qs):
+    """Keep-asking questions must be short and researchable, not addressed to a person."""
+    bad = []
+    for q in qs:
+        if words(q) > 14:
+            bad.append(f"too long ({words(q)} words): {q}")
+        if re.match(r"(?i)\s*(ask|tell|call|email|contact|will you|did you|do you|have you|would you)\b", q):
+            bad.append(f"addressed to a person: {q}")
+    return bad
+
+
 WRITE_SYSTEM = """You write one small part of a fact-check finding from research that is already done: what to keep asking. Everything else in the finding is assembled from the research.
-- keep_asking: exactly two questions. gap: one that would close the biggest gap in what we found. practical: one a viewer could act on or ask someone. 20 words or fewer each.
+- keep_asking: exactly two short questions, 12 words or fewer each. Each must be something Limbo could research next in public records, data or reporting. gap: the question that would close the biggest gap in what we found. practical: what a viewer would most want to know next.
+  Never address a person ("Ask the mayor...", "Will you...", "Did you..."), never ask for private information, and never ask what someone thinks or plans. Ask about facts that are written down somewhere.
+  Good: "Did the city council vote to end the Flock contract?" Bad: "Ask your council member whether they plan to renew the contract."
+- topic: the one topic this check is about, from the list.
 Plain words, short sentences. About the claim, never the creator. No em dashes.""" + BEGINNER
 
 WRITE_SCHEMA = {
@@ -985,8 +1047,9 @@ WRITE_SCHEMA = {
     "properties": {
         "keep_asking": {"type": "object", "properties": {"gap": {"type": "string"}, "practical": {"type": "string"}},
                         "required": ["gap", "practical"]},
+        "topic": {"type": "string", "enum": TOPICS},
     },
-    "required": ["keep_asking"],
+    "required": ["keep_asking", "topic"],
 }
 
 
@@ -1051,6 +1114,7 @@ def assemble(claim, R, origin, trace_result, written):
         "how_we_know": how,
         "what_would_settle_it": settle_docs,
         "keep_asking": [q for q in (no_dash((ka.get("gap") or "").strip()), no_dash((ka.get("practical") or "").strip())) if q],
+        "topic": written.get("topic") if written.get("topic") in TOPICS else guess_topic(claim.get("claim", "")),
     }
 
 
@@ -1066,6 +1130,10 @@ def write_finding(check, claim, R, origin, trace_result, attempt=1, fix=None):
                              max_tokens=2000)
         finding = assemble(claim, R, origin, trace_result, out)
         st.rule("two_questions", len(finding["keep_asking"]) == 2)
+        bad = ask_problems(finding["keep_asking"])
+        st.rule("questions_short_and_researchable", not bad, "; ".join(bad))
+        if bad:  # drop the ones that break the rule rather than pay for a redo
+            finding["keep_asking"] = [q for q in finding["keep_asking"] if not ask_problems([q])]
         st.out({"finding": finding, "model_answer": out})
     R["finding"] = finding
     return finding

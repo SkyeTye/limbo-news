@@ -19,7 +19,7 @@ from datetime import timedelta
 
 from flask import Blueprint, abort, g, jsonify, make_response, request, send_file, send_from_directory, session
 
-from . import budget, capture, config, db, pipeline, share, steplog
+from . import budget, capture, config, db, pipeline, research, share, steplog
 
 bp = Blueprint("factcheck", __name__)
 _fails = defaultdict(deque)
@@ -244,8 +244,15 @@ def list_checks():
         if made < 3 and _ensure_background(c):  # a few per load, so the list stays quick
             made += 1
             c["data"] = (db.get_check(c["id"]) or c).get("data")
+        c["topic"] = _topic(c)
     return jsonify({"checks": checks, "archived_count": db.count_archived(),
                     "queue": pipeline.queue_size(), "current": pipeline.current()})
+
+
+def _topic(c):
+    """The finding's topic, else a free keyword guess for older checks."""
+    central = c.get("central") or {}
+    return central.get("topic") or research.guess_topic(" ".join([c.get("title") or "", central.get("claim") or ""]))
 
 
 @bp.route("/api/check/<cid>/archive", methods=["POST"])
