@@ -167,7 +167,7 @@ What counts as the claim:
 Rules:
 - Speech and on-screen text outrank the caption. A headline on screen is the message most viewers take away: when it says something stronger or different from the caption, the claim comes from the headline. Take the claim from the caption only when the video has neither, or the video points to it ("link in caption", "see caption").
 - "quote" is one continuous stretch of the creator's exact words, copied from the transcript, the on-screen text or the caption. Never join pieces with "..." or "…". Never fix grammar or spelling. Leave out time marks like [0:12].
-- "claim" says the same thing as the quote in plain words, 25 words or fewer, with names, numbers, places and dates filled in from the video. Not stronger, not weaker, not narrower. Keep the creator's hedges ("might", "may", "some").
+- "claim" says the same thing as the quote in plain words, 25 words or fewer, with names, numbers, places and dates filled in from the video. Not stronger, not weaker, not narrower. Keep the creator's hedges ("might", "may", "some"). Write it for a beginner: an acronym or agency gets its full name ("the Georgia Bureau of Investigation", not "GBI"). That never changes the meaning.
 - "stated_source" is what the creator says it comes from ("a Harvard study", "Effort News"), or "" if they name nothing.
 - "where" is speech, on_screen or caption. "timestamp" is the m:ss where it is said or shown, "" if only in the caption.
 - If the video makes no checkable factual claim, set checkable to false and say why in why_not (one short sentence). Still write the point.

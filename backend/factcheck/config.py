@@ -44,7 +44,7 @@ OPUS_RETRY = _flag("FACTCHECK_OPUS_RETRY", True)  # the retry on/off switch (nam
 # ---------- SOP v0.7 (research/sop-v0.7.md) ----------
 # Which research process new checks use: "0.6.1" (Part 1 only) or "0.7" (both parts, 11 steps).
 # A check can also ask for one ("pipeline" when it's created), so 0.7 can be tested while 0.6.1 stays live.
-VERSION_07 = "0.7.0"
+VERSION_07 = "0.7.2"
 PIPELINE = os.environ.get("FACTCHECK_PIPELINE", "0.6.1")
 # The strong baseline: generous budgets and strong models first, then trimmed with tests.
 SCREEN_MODEL = os.environ.get("FACTCHECK_SCREEN_MODEL", "claude-haiku-5-5")     # 2 · read on-screen text

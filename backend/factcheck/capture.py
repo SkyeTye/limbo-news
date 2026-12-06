@@ -525,6 +525,39 @@ def transcript_text(segments):
 
 # ---------- the whole stage ----------
 
+def make_background(image_bytes, frames_dir, on_update, cover=False):
+    """The check's cover and background, saved beside its frames as soon as there is a picture.
+    Never raises: without them the app keeps its neutral glow."""
+    try:
+        from . import background
+        os.makedirs(frames_dir, exist_ok=True)
+        fields = {}
+        if cover:
+            from PIL import Image
+            import io
+            im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+            im.thumbnail((720, 720))
+            im.save(os.path.join(frames_dir, "cover.jpg"), "JPEG", quality=85)
+            fields["cover"] = "cover.jpg"
+        jpeg, stops = background.build(image_bytes)
+        with open(os.path.join(frames_dir, "background.jpg"), "wb") as f:
+            f.write(jpeg)
+        on_update(background="background.jpg", palette=stops, **fields)
+        return True
+    except Exception:
+        return False
+
+
+def fetch_cover(cover_url, referer=""):
+    try:
+        r = requests.get(cover_url, headers={"user-agent": UA, **({"referer": referer} if referer else {})}, timeout=10)
+        if r.status_code == 200 and len(r.content) < 15_000_000:
+            return r.content
+    except Exception:
+        pass
+    return None
+
+
 def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: None):
     """Returns the evidence packet. Never raises for partial failures; they go in warnings.
     on_update(...) is called as soon as each piece is known (creator, caption, transcript),
@@ -551,6 +584,11 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
             on_update(creator=post.get("handle") or "", caption=(post.get("caption") or "")[:6000], posted_at=post.get("posted_at") or "",
                       title=post.get("title") or "", transcript=transcript_text(segs0)[:30000] if segs0 else None,
                       transcript_source="platform" if segs0 else None)
+            # the cover arrives with the lookup, so the phone can show it (and the check's glow) right away
+            raw = fetch_cover(post["cover_url"], referer=url) if post.get("cover_url") else None
+            has_background = bool(raw) and make_background(raw, frames_dir, on_update, cover=True)
+        else:
+            has_background = False
 
         if post.get("video_url"):
             progress("Downloading the video")
@@ -594,6 +632,9 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
             frames = fetch_images(post["images"], frames_dir, tmpdir, referer=url)
             if not frames:
                 warnings.append("This is a photo post, but its pictures could not be downloaded.")
+
+        if frames and not has_background:  # no usable cover (a HEIC cover, say): use a frame a third of the way in
+            make_background(frames[len(frames) // 3]["jpeg"], frames_dir, on_update, cover=True)
 
         segments = post.get("segments") or []
         source = "platform" if segments else ""

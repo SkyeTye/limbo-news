@@ -132,10 +132,7 @@ def structured(kw, model, tool):
     if tool == "record_headline_check":
         return {"headline_agrees": True, "headline_problem": "", "parts_only_agrees": True, "parts_only_problem": ""}
     if tool == "record_writing":
-        again = "LAST TIME THESE FAILED" in text
-        return {"what_you_can_do": [{"text": "Read the abstract of the Stanford paper yourself.", "cites": ["E1"] if again else []},
-                                    {"text": "Ask the authors for the survey data.", "cites": ["D2"]}],
-                "keep_asking": {"gap": "What share of teens \u2014 by a clinical measure \u2014 are addicted?",
+        return {"keep_asking": {"gap": "What share of teens \u2014 by a clinical measure \u2014 are addicted?",
                                 "practical": "How often does your teen check their phone right after waking?"}}
     raise AssertionError("unexpected structured tool " + tool)
 
@@ -316,7 +313,13 @@ expect(research.is_it_true_words(f) <= 40, f"Is it true is {research.is_it_true_
 expect([h["ref"] for h in f["how_we_know"]] == ["S1", "S2", "S3", "E1", "E2", "E3"], "How we know lists the chain and every passage")
 expect([h["label"] for h in f["how_we_know"]][:3] == ["reporting", "reporting", "document"], "chain steps get source labels")
 expect(len(f["what_would_settle_it"]) == 3 and f["what_would_settle_it"][1]["status_name"] == "Out of reach", "What would settle it shows each document")
-expect([a["cites"] for a in f["what_you_can_do"]] == [["E1"], ["D2"]] and calls["by"]["record_writing"] == 2, "an uncited 'What you can do' failed the final checks, and the write step was re-run once")
+expect("what_you_can_do" not in f and calls["by"]["record_writing"] == 1, "no 'What you can do' (SOP 0.7.2); the writer only writes Keep asking")
+expect(research.unexplained_acronyms("The GBI says 60 searches. The FBI wasn't involved.") == ["GBI", "FBI"]
+       and research.unexplained_acronyms("The Georgia Bureau of Investigation (GBI) says so. The GBI audit isn't public.") == []
+       and research.unexplained_acronyms("Act II passed the US House.") == [], "acronyms a beginner wouldn't know are caught")
+expect(all(p.endswith(research.BEGINNER) for p in (research.PLAN_SYSTEM, research.ORIGIN_SYSTEM, research.GATHER_SYSTEM,
+                                                   research.SETTLE_SYSTEM, research.POINT_SYSTEM, research.WRITE_SYSTEM)),
+       "every prompt that writes words the reader sees has the beginner rule")
 expect(len(f["keep_asking"]) == 2 and "\u2014" not in json.dumps(f["keep_asking"], ensure_ascii=False), "two Keep asking questions, em dashes removed")
 expect(claim["verdict"] == "" and claim["ending"] == "origin_found", "no true/false verdict")
 
@@ -336,7 +339,7 @@ steps = db.steps_for(cid)
 names = [(s["name"], s["attempt"]) for s in steps]
 expect(names == [("intake", 1), ("capture", 1), ("read_screen", 1), ("find_claim", 1), ("plan", 1), ("trace", 1), ("decide_retry", 1),
                  ("keep_better", 1), ("confirm_origin", 1), ("gather_docs", 1), ("settle", 1), ("support_check", 1), ("point", 1),
-                 ("headline_check", 1), ("write", 1), ("final_checks", 1), ("write", 2), ("final_checks", 2)], f"every step recorded in order: {[n for n, _ in names]}")
+                 ("headline_check", 1), ("write", 1), ("final_checks", 1)], f"every step recorded in order: {[n for n, _ in names]}")
 expect(all(s["status"] == "done" for s in steps), "every step finished")
 rules = {}
 for s in steps:
