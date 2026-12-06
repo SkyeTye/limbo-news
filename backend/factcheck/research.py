@@ -67,6 +67,7 @@ steplog.define({
     "every_part_has_document": ("Every part has at least one settling document.", "code"),
     "every_part_has_disproof": ("Every part says what would prove it false.", "code"),
     "documents_tied_to_parts": ("Every document is tied to a part.", "code"),
+    "short_wording": ("Part questions are 12 words or fewer; document names 6 or fewer; what a document would show 15 or fewer.", "code"),
     # 6 · origin
     "origin_test_firsthand": ("Firsthand: the bottom step's author measured, witnessed, said or issued it.", "model"),
     "origin_test_nothing_earlier_cited": ("Nothing earlier cited: it cites nothing earlier for this claim, or what it cites doesn't contain it.", "model"),
@@ -156,10 +157,10 @@ PLAN_SYSTEM = """You plan the research for one claim from a social video, before
 
 Do this:
 1. Split the claim into parts: the separate things that must each be true for the claim to hold. Usually 1 to 3. Example, "these billboards are tracking your phone": P1 "technology exists that lets a billboard detect nearby phones", P2 "these billboards use it on passing phones".
-2. Write each part as a plain question a document could answer.
+2. Write each part as a short, plain question a document could answer: 12 words or fewer. The reader has just seen the claim, so don't repeat all of it; keep only what this part asks. Example: "Did a sheriff's review find 60 searches?", not "Did a review conducted by the county sheriff's office find that the former investigator searched the license plate system more than 60 times?"
 3. Say what each part is about: "said" (whether someone said or wrote something), "experience" (what happened to a particular person), or "fact" (anything else).
 4. Name the origin shape from the list, and say in a few words what this claim's origin would be.
-5. Name the documents that would settle each part, usually 3 in all. A document is a record made in the normal course of things: a filing, court record, dataset, study, law or bill text, contract, a product's specs or filings, full footage, an official transcript, a person's own post. For each: a short name, what it is, who holds it, whether it is public (yes, no, unknown), and what it would show, either way.
+5. Name the documents that would settle each part, usually 3 in all. A document is a record made in the normal course of things: a filing, court record, dataset, study, law or bill text, contract, a product's specs or filings, full footage, an official transcript, a person's own post. For each: a short name (6 words or fewer, like "The sheriff's search audit"), what it is, who holds it, whether it is public (yes, no, unknown), and what it would show, either way (15 words or fewer).
 6. For each part, write what would prove it false, and what would show what is true instead (what the person actually said, the real number, what actually happened).
 
 Rules:
@@ -214,6 +215,24 @@ def plan_problems(out):
             probs.append(f"Part {p.get('id')} has no settling document.")
         if not any(x.get("part_id") == p.get("id") and (x.get("test") or "").strip() for x in out.get("disproof") or []):
             probs.append(f"Part {p.get('id')} has no disproof test.")
+    probs += wording_problems(out)
+    return probs
+
+
+QUESTION_WORDS, DOC_NAME_WORDS, WOULD_SHOW_WORDS = 12, 6, 15
+
+
+def wording_problems(out):
+    """Short enough to read at a glance on a phone."""
+    probs = []
+    for p in out.get("parts") or []:
+        if words(p.get("question")) > QUESTION_WORDS:
+            probs.append(f"Part {p.get('id')}'s question is {words(p.get('question'))} words. Cut it to {QUESTION_WORDS} or fewer.")
+    for d in out.get("documents") or []:
+        if words(d.get("name")) > DOC_NAME_WORDS:
+            probs.append(f"Document {d.get('id')}'s name is {words(d.get('name'))} words. Cut it to {DOC_NAME_WORDS} or fewer.")
+        if words(d.get("would_show")) > WOULD_SHOW_WORDS:
+            probs.append(f"What document {d.get('id')} would show is {words(d.get('would_show'))} words. Cut it to {WOULD_SHOW_WORDS} or fewer.")
     return probs
 
 
@@ -265,6 +284,7 @@ def plan_claim(check_id, claim):
         st.rule("plan_sees_claim_only", True, "Input: the quote and the plain claim.")
         st.rule("parts_1_to_3", 1 <= len(out.get("parts") or []) <= 4, f"{len(out.get('parts') or [])} parts")
         st.rule("documents_tied_to_parts", not any("not tied" in p for p in probs))
+        st.rule("short_wording", not wording_problems(out), "; ".join(wording_problems(out))[:300])
         st.rule("every_part_has_document", not any("no settling document" in p for p in probs))
         st.rule("every_part_has_disproof", not any("no disproof" in p for p in probs))
         st.out({"plan": plan, "model_answer": out, "first_problems": first_problems, "redone": bool(first_problems)})
@@ -452,8 +472,9 @@ GATHER_TOOLS = [t for t in TRACE_TOOLS if t["name"] in ("search_library", "read_
          "required": ["doc_id", "status", "reason"]}},
     {"name": "add_document", "description": "Add a settling document the plan missed.",
      "input_schema": {"type": "object", "properties": {
-         "part_ids": {"type": "array", "items": {"type": "string"}}, "name": {"type": "string"}, "what": {"type": "string"},
-         "holder": {"type": "string"}, "public": {"type": "string", "enum": ["yes", "no", "unknown"]}, "would_show": {"type": "string"}},
+         "part_ids": {"type": "array", "items": {"type": "string"}}, "name": {"type": "string", "description": "6 words or fewer"}, "what": {"type": "string"},
+         "holder": {"type": "string"}, "public": {"type": "string", "enum": ["yes", "no", "unknown"]},
+         "would_show": {"type": "string", "description": "15 words or fewer"}},
          "required": ["part_ids", "name", "what", "holder", "public", "would_show"]}},
     {"name": "finish_gathering", "description": "Finish, once every planned document has a status.",
      "input_schema": {"type": "object", "properties": {"note": {"type": "string", "description": "Optional, one line"}}, "required": []}},

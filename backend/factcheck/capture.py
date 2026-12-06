@@ -194,6 +194,18 @@ def _instagram(url):
     }
 
 
+def _handle_of(url, info):
+    """The creator's @name. The link's own @name wins; a bare number (TikTok's account id) is never a name."""
+    m = re.search(r"/@([A-Za-z0-9_.]+)", url or "")
+    if m:
+        return m.group(1)
+    for k in ("uploader_id", "uploader", "channel"):
+        v = str(info.get(k) or "").strip().lstrip("@")
+        if v and not v.isdigit() and " " not in v:
+            return v
+    return ""
+
+
 def _tiktok(url):
     out, errors = _settle({
         "post": lambda: _sc("/v2/tiktok/video", {"url": url}),
@@ -327,7 +339,7 @@ def ytdlp_fetch(url, tmpdir):
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
     vids = [f for f in glob.glob(os.path.join(tmpdir, "video.*")) if not f.endswith(".part")]
-    handle = info.get("uploader_id") or info.get("channel") or info.get("uploader") or ""
+    handle = _handle_of(url, info)
     post = {
         "handle": ("@" + handle.lstrip("@")) if handle else "",
         "title": info.get("title") or "",
