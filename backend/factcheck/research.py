@@ -69,6 +69,7 @@ steplog.define({
     "every_part_has_disproof": ("Every part says what would prove it false.", "code"),
     "documents_tied_to_parts": ("Every document is tied to a part.", "code"),
     "short_wording": ("Part questions are 12 words or fewer; document names 6 or fewer; what a document would show 15 or fewer.", "code"),
+    "started_line_short": ("Where it started is one line of 12 words or fewer.", "code"),
     "questions_short_and_researchable": ("Keep-asking questions are 12 words or fewer, about facts on record, never addressed to a person.", "code"),
     "no_code_passage": ("Evidence is words people wrote, never code, search syntax or markup.", "code"),
     # 6 · origin
@@ -1040,6 +1041,9 @@ WRITE_SYSTEM = """You write one small part of a fact-check finding from research
   Never address a person ("Ask the mayor...", "Will you...", "Did you..."), never ask for private information, and never ask what someone thinks or plans. Ask about facts that are written down somewhere.
   Good: "Did the city council vote to end the Flock contract?" Bad: "Ask your council member whether they plan to renew the contract."
 - topic: the one topic this check is about, from the list.
+- started: one line, 12 words or fewer, telling a viewer where this came from. Only what matters: is it the creator's own reporting, experience or recording, or repeated from someone else (name them), and did it change on the way. No dates, no method, no hedging.
+  Good: "Her own investigative reporting." "Repeated from a Fox News segment, with the number rounded up." "From a 2019 city audit, quoted accurately." Bad: "We traced the claim through several sources and found that it likely originated..."
+  If we couldn't find where it started, say "We couldn't find where this started." 
 Plain words, short sentences. About the claim, never the creator. No em dashes.""" + BEGINNER
 
 WRITE_SCHEMA = {
@@ -1048,14 +1052,18 @@ WRITE_SCHEMA = {
         "keep_asking": {"type": "object", "properties": {"gap": {"type": "string"}, "practical": {"type": "string"}},
                         "required": ["gap", "practical"]},
         "topic": {"type": "string", "enum": TOPICS},
+        "started": {"type": "string"},
     },
-    "required": ["keep_asking", "topic"],
+    "required": ["keep_asking", "topic", "started"],
 }
 
 
 def write_text(claim, R, origin):
     ev = R.get("evidence") or []
-    lines = [f"CLAIM: {claim['claim']}", "", "WHO SAID IT: " + (origin.get("knowledge_from") or ORIGIN_STATUS_NAME.get(origin.get("status"), "")),
+    first = origin.get("first_said_by") or ""
+    changed = "; ".join((x.get("note") or x.get("type") or "") if isinstance(x, dict) else str(x) for x in origin.get("what_changed") or [])
+    lines = [f"CLAIM: {claim['claim']}", "", "WHO SAID IT: " + (origin.get("knowledge_from") or ORIGIN_STATUS_NAME.get(origin.get("status"), ""))
+             + (f" First said in public by {first}." if first else "") + (f" What changed on the way: {changed}" if changed else ""),
              "", "THE PARTS:", parts_text(R, False), "", "SOURCES:"]
     lines += [f"- {e['id']} {e['name']} ({LABEL_NAME[e['label']]}): \"{e['passage']}\" Tells: {e.get('tells') or ''}" for e in ev] or ["- none"]
     lines += ["", "DOCUMENTS:"]
@@ -1114,6 +1122,7 @@ def assemble(claim, R, origin, trace_result, written):
         "how_we_know": how,
         "what_would_settle_it": settle_docs,
         "keep_asking": [q for q in (no_dash((ka.get("gap") or "").strip()), no_dash((ka.get("practical") or "").strip())) if q],
+        "started": no_dash((written.get("started") or "").strip()) if words(written.get("started") or "") <= 16 else "",
         "topic": written.get("topic") if written.get("topic") in TOPICS else guess_topic(claim.get("claim", "")),
     }
 
@@ -1130,6 +1139,7 @@ def write_finding(check, claim, R, origin, trace_result, attempt=1, fix=None):
                              max_tokens=2000)
         finding = assemble(claim, R, origin, trace_result, out)
         st.rule("two_questions", len(finding["keep_asking"]) == 2)
+        st.rule("started_line_short", 0 < words(finding.get("started") or "") <= 12, finding.get("started") or "(none)")
         bad = ask_problems(finding["keep_asking"])
         st.rule("questions_short_and_researchable", not bad, "; ".join(bad))
         if bad:  # drop the ones that break the rule rather than pay for a redo
