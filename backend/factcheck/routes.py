@@ -17,9 +17,9 @@ import time
 from collections import defaultdict, deque
 from datetime import timedelta
 
-from flask import Blueprint, abort, g, jsonify, request, send_file, send_from_directory, session
+from flask import Blueprint, abort, g, jsonify, make_response, request, send_file, send_from_directory, session
 
-from . import budget, capture, config, db, pipeline, steplog
+from . import budget, capture, config, db, pipeline, share, steplog
 
 bp = Blueprint("factcheck", __name__)
 _fails = defaultdict(deque)
@@ -102,7 +102,7 @@ def _ip():
 
 @bp.after_request
 def _noindex(resp):
-    if request.path.startswith(("/check", "/api/check")):
+    if request.path.startswith(("/check", "/api/check", "/s/")):
         resp.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
         resp.headers["Referrer-Policy"] = "no-referrer"
         if request.path.startswith("/api/check"):
@@ -211,11 +211,40 @@ def create():
                     "message": "Checking. Claims show up in about a minute, verdicts a few minutes later."})
 
 
+def _ensure_background(check):
+    """Checks from before backgrounds existed get one the first time they're seen, from the cover or a frame.
+    Returns True when it made one."""
+    data = check.get("data") or {}
+    if data.get("background") or check.get("status") in ("queued", "running") or data.get("no_background"):
+        return False
+    d = pipeline.frames_dir(check["id"])
+    names = [data.get("cover")] if data.get("cover") else []
+    frames = [f.get("name") for f in data.get("frames") or [] if f.get("name")]
+    if frames:
+        names.append(frames[len(frames) // 3])
+    for name in names:
+        try:
+            with open(os.path.join(d, name), "rb") as f:
+                raw = f.read()
+        except (OSError, TypeError):
+            continue
+        if capture.make_background(raw, d, lambda **kw: db.merge_check_data(check["id"], **kw), cover=not data.get("cover")):
+            return True
+    db.merge_check_data(check["id"], no_background=True)  # nothing to build from: don't try again
+    return False
+
+
 @bp.route("/api/checks")
 def list_checks():
     _require()
     archived = request.args.get("archived") == "1"
-    return jsonify({"checks": db.list_checks(archived=archived), "archived_count": db.count_archived(),
+    checks = db.list_checks(archived=archived)
+    made = 0
+    for c in checks:
+        if made < 3 and _ensure_background(c):  # a few per load, so the list stays quick
+            made += 1
+            c["data"] = (db.get_check(c["id"]) or c).get("data")
+    return jsonify({"checks": checks, "archived_count": db.count_archived(),
                     "queue": pipeline.queue_size(), "current": pipeline.current()})
 
 
@@ -254,10 +283,58 @@ def get_check(cid):
     check = db.get_check(cid)
     if not check:
         abort(404)
+    if _ensure_background(check):
+        check = db.get_check(cid)
     claims = [_claim_view(c) for c in db.claims_for(cid)]
     for c in claims:
         (c.get("data") or {}).pop("factchecks_raw", None)
     return jsonify({**check, "claims": claims, "voices": db.voices_for(cid), "second_opinions": db.second_opinions_for(cid)})
+
+
+def _check_with_claims(cid):
+    check = db.get_check(cid)
+    return {**check, "claims": db.claims_for(cid)} if check else None
+
+
+@bp.route("/api/check/<cid>/share", methods=["POST"])
+def share_check(cid):
+    """A public link for one check (the same link every time), and its card image. Only finished 0.7 checks."""
+    _require()
+    check = _check_with_claims(cid)
+    if not check:
+        abort(404)
+    if check["status"] != "done" or not share.finding_of(check):
+        return jsonify({"error": "Only a finished check can be shared."}), 409
+    tok = db.share_token(cid)
+    origin = request.host_url.rstrip("/")
+    return jsonify({"ok": True, "url": f"{origin}/s/{tok}", "image": f"{origin}/s/{tok}/card.png"})
+
+
+def _shared(token):
+    cid = db.check_for_share(token) if len(token) < 40 else None
+    check = _check_with_claims(cid) if cid else None
+    if not check or not share.finding_of(check):
+        abort(404)
+    return check
+
+
+@bp.route("/s/<token>")
+def shared_page(token):
+    """Public: anyone with the link sees this one check's findings and sources."""
+    check = _shared(token)
+    resp = make_response(share.page(check, token, request.host_url.rstrip("/")))
+    resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    resp.headers["Cache-Control"] = "public, max-age=300"
+    return resp
+
+
+@bp.route("/s/<token>/card.png")
+def shared_card(token):
+    check = _shared(token)
+    resp = make_response(share.card(check))
+    resp.headers["Content-Type"] = "image/png"
+    resp.headers["Cache-Control"] = "public, max-age=300"
+    return resp
 
 
 @bp.route("/api/check/<cid>/retry", methods=["POST"])

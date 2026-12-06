@@ -41,6 +41,24 @@ let labelName: [String: String] = [
     "document": "A document", "own_words": "In their own words", "reporting": "Reporting", "claim": "A claim", "not_found": "Not found",
 ]
 
+/// Letters and digits only, lowercased: for spotting the same passage written two ways.
+private func squash(_ s: String) -> String {
+    String(s.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+}
+
+/// A source's date, short: "Dec 4, 2026" from ISO dates or web-style dates ("Wed, 28 Oct 2026 10:00:00 GMT").
+func sourceDate(_ s: String) -> String {
+    let t = s.trimmingCharacters(in: .whitespaces)
+    guard !t.isEmpty else { return "" }
+    let out = DateFormatter(); out.dateFormat = "MMM d, yyyy"
+    let inp = DateFormatter(); inp.locale = Locale(identifier: "en_US_POSIX")
+    for f in ["yyyy-MM-dd", "EEE, dd MMM yyyy HH:mm:ss zzz", "EEE, d MMM yyyy HH:mm:ss zzz", "dd MMM yyyy", "MMMM d, yyyy"] {
+        inp.dateFormat = f
+        if let d = inp.date(from: f == "yyyy-MM-dd" ? String(t.prefix(10)) : t) { return out.string(from: d) }
+    }
+    return t.count > 12 ? "" : t
+}
+
 private func host(_ url: String) -> String {
     (URL(string: url)?.host ?? url).replacingOccurrences(of: "www.", with: "")
 }
@@ -75,11 +93,21 @@ struct CheckSummary: Identifiable, Equatable {
     let result: String
     let frame: String?
     let stage: Int
+    let look: CheckLook
+    /// Each part's result, for "3 PARTS · 1 CONFIRMED, 2 NOT TRUE".
+    let parts: [String]
+    let noClaim: Bool
 
     var running: Bool { status == "queued" || status == "running" }
+    var failed: Bool { status == "error" }
+    /// The picture for the row: the cover, else a frame.
+    var thumb: String? { look.cover ?? frame }
 
     init(_ j: JSON) {
         id = j["id"].string
+        look = CheckLook(checkID: j["id"].string, data: j["data"])
+        parts = j["central"]["parts"].array.map(\.string)
+        noClaim = !j["data"]["no_claim"].string.isEmpty
         platform = j["platform"].string
         creator = j["creator"].string
         status = j["status"].string
@@ -133,6 +161,14 @@ struct SourceItem: Identifiable, Equatable {
     var quote: String { passage.isEmpty ? title : "\u{201C}\(passage)\u{201D}" }
 }
 
+/// One part of the claim and how it came out.
+struct PartResult: Identifiable, Equatable {
+    let id: String
+    let question: String
+    let result: String
+    let line: String
+}
+
 struct SettleDoc: Identifiable, Equatable {
     let id: String
     let name: String
@@ -163,14 +199,34 @@ struct CheckDetail: Equatable {
     let lines: [String]
     let sources: [SourceItem]
     let settle: [SettleDoc]
-    let canDo: [String]
     let keepAsking: [String]
+    let look: CheckLook
+    let parts: [PartResult]
+    /// Why there was nothing to check (an opinion, a joke), when the checker found no claim.
+    let noClaim: String
+    /// The parts the plan will check, shown while it runs.
+    let planParts: [PartResult]
+    /// Where the claim comes from, once the origin is confirmed (shown while "Is it true" runs).
+    let originNote: String
+    /// The settling documents while the research runs.
+    let liveDocs: [SettleDoc]
+    let claimStatus: String
+    let onScreen: Bool
+    /// The checker found a claim in the post (claim falls back to the title when it didn't).
+    let foundClaim: Bool
 
     var running: Bool { status == "queued" || status == "running" }
     var finished: Bool { !running }
+    var thumb: String? { look.cover ?? frame }
+    /// Nothing came back from the post: no cover, no frames, no words.
+    var couldntOpen: Bool { status == "error" && thumb == nil && !foundClaim }
+    /// Stopped partway (an error, or a 0.7 check that stopped before its finding).
+    var stopped: Bool { status == "error" || (status == "partial" && !has07 && phase == "stopped") }
 
     init(_ j: JSON) {
         id = j["id"].string
+        look = CheckLook(checkID: j["id"].string, data: j["data"])
+        noClaim = j["data"]["no_claim"].string
         url = j["url"].string
         platform = j["platform"].string
         creator = j["creator"].string
@@ -185,6 +241,7 @@ struct CheckDetail: Equatable {
             ?? claims.first(where: { !["opinion", "unchecked"].contains($0["status"].string) })
             ?? .null
         claim = central["claim"].string.isEmpty ? j["title"].string : central["claim"].string
+        foundClaim = !central["claim"].string.isEmpty
 
         let running = status == "queued" || status == "running"
         let v07 = central["data"]["v07"]
@@ -201,12 +258,28 @@ struct CheckDetail: Equatable {
         let chain: [SourceItem] = central["chain"].array.enumerated().map { i, h in
             let kind = h["kind"].string == "unsupported" ? "claim" : (typeLabel[h["source_type"].string] ?? "reporting")
             let name = [h["source_name"].string, h["publisher"].string, host(h["url"].string)].first { !$0.isEmpty } ?? ""
-            return SourceItem(id: "S\(i + 1)", ref: "S\(i + 1)", name: name, title: h["title"].string, url: h["url"].string,
-                              date: String(h["published_at"].string.prefix(10)), kind: kind, passage: h["passage"].string,
+            // The hop's own id, so a hop dropped mid-run doesn't shift the rest (and reprint them).
+            let hop = h["id"].string
+            return SourceItem(id: hop.isEmpty ? "S\(i + 1)" : "H\(hop)", ref: "S\(i + 1)", name: name, title: h["title"].string, url: h["url"].string,
+                              date: sourceDate(h["published_at"].string), kind: kind, passage: h["passage"].string,
                               tells: h["compare"].string, maker: "", makerInterest: "")
         }
 
         phase = central["data"]["stage"].string
+        claimStatus = central["status"].string
+        onScreen = central["where_said"].string == "on_screen"
+        planParts = v07["plan"]["parts"].array.map { p in
+            let pid = p["id"].string
+            let settled = v07["parts"].array.first { $0["part_id"].string == pid }
+            return PartResult(id: pid, question: p["question"].string.isEmpty ? p["text"].string : p["question"].string,
+                              result: settled?["result"].string ?? "", line: settled?["line"].string ?? "")
+        }
+        originNote = v07["origin"]["knowledge_from"].string
+        liveDocs = v07["documents"].array.map { d in
+            SettleDoc(id: d["id"].string, name: d["name"].string, wouldShow: d["would_show"].string, status: d["status"].string,
+                      statusName: d["status_name"].string, reason: d["reason"].string, holder: d["holder"].string,
+                      howToGet: d["how_to_get"].string)
+        }
 
         // Passages the research has recorded so far, printed after the trace while it runs.
         // One document can give several passages; each is its own receipt.
@@ -214,7 +287,7 @@ struct CheckDetail: Equatable {
             let url = e["url"].string
             let id = e["id"].string.isEmpty ? "E\(e["passage_id"].string)" : e["id"].string
             return SourceItem(id: id, ref: id, name: e["name"].string.isEmpty ? host(url) : e["name"].string,
-                              title: e["title"].string, url: url, date: e["date"].string, kind: e["label"].string,
+                              title: e["title"].string, url: url, date: sourceDate(e["date"].string), kind: e["label"].string,
                               passage: e["passage"].string, tells: e["tells"].string, maker: e["maker"].string,
                               makerInterest: e["maker_interest"].string)
         }
@@ -224,9 +297,12 @@ struct CheckDetail: Equatable {
             let iit = finding["is_it_true"]
             headline = iit["headline"].string
             lines = iit["parts"].array.map { $0["line"].string }.filter { !$0.isEmpty }
+            parts = iit["parts"].array.map { p in
+                PartResult(id: p["part_id"].string, question: p["question"].string, result: p["result"].string, line: p["line"].string)
+            }
             sources = finding["how_we_know"].array.map { h in
                 SourceItem(id: h["ref"].string, ref: h["ref"].string, name: h["name"].string, title: h["title"].string,
-                           url: h["url"].string, date: h["date"].string, kind: h["label"].string, passage: h["passage"].string,
+                           url: h["url"].string, date: sourceDate(h["date"].string), kind: h["label"].string, passage: h["passage"].string,
                            tells: h["tells"].string, maker: h["maker"].string, makerInterest: h["maker_interest"].string)
             }
             settle = finding["what_would_settle_it"].array.map { d in
@@ -234,24 +310,29 @@ struct CheckDetail: Equatable {
                           statusName: d["status_name"].string, reason: d["reason"].string, holder: d["holder"].string,
                           howToGet: d["how_to_get"].string)
             }
-            canDo = finding["what_you_can_do"].array.map { $0["text"].string }.filter { !$0.isEmpty }
             keepAsking = finding["keep_asking"].array.map { $0.string }.filter { !$0.isEmpty }
         } else {
             who = central["bottom_line"].string
             headline = verdictName[central["verdict"].string] ?? ""
             lines = []
+            parts = []
             sources = chain
             settle = []
-            canDo = []
             keepAsking = []
         }
-        // The same passage from the same page only prints once.
-        var seen = Set<String>()
-        receipts = (chain + gathered).filter { r in
-            let same = r.passage.isEmpty ? "" : "\(r.url)|\(r.passage.lowercased())"
-            guard seen.insert(r.id).inserted else { return false }
-            return same.isEmpty || seen.insert(same).inserted
+        // The same words from the same site only print once, even when one copy has a little more around it
+        // ("Latest Action: 12/04 Presented to President" and "12/04 Presented to President").
+        var ids = Set<String>()
+        var kept: [SourceItem] = []
+        for r in chain + gathered where ids.insert(r.id).inserted {
+            let words = squash(r.passage)
+            let dup = !words.isEmpty && kept.contains { k in
+                let other = squash(k.passage)
+                return host(k.url) == host(r.url) && !other.isEmpty && (other.contains(words) || words.contains(other))
+            }
+            if !dup { kept.append(r) }
         }
+        receipts = kept
     }
 
     /// The trace and the research so far, printed in while the check runs.

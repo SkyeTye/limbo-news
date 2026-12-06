@@ -246,6 +246,12 @@ create table if not exists app_devices (
   last_seen text default '',
   revoked integer default 0
 );
+-- Share links: a random token stands in for the check's id, so a shared link can't be walked to other checks.
+create table if not exists share_links (
+  token text primary key,
+  check_id text not null unique,
+  created_at text not null
+);
 """
 
 FTS = """
@@ -380,7 +386,10 @@ def list_checks(limit=100, archived=False):
                                   "from claims where check_id=? order by central desc, rank asc limit 1", (d["id"],)).fetchone()
                     d["central"]["headline"] = (h[0] if h else "") or ""
                     d["central"]["stage"] = (h[1] if h else "") or ""  # the app's progress track: claim, who, true, answer, done
-                except sqlite3.OperationalError:
+                    p = c.execute("select json_extract(data, '$.v07.finding.is_it_true.parts') from claims where check_id=? "
+                                  "order by central desc, rank asc limit 1", (d["id"],)).fetchone()
+                    d["central"]["parts"] = [x.get("result", "") for x in json.loads(p[0] or "[]")] if p and p[0] else []
+                except (sqlite3.OperationalError, ValueError):
                     d["central"]["headline"] = ""
             d.pop("transcript", None)
             out.append(d)
@@ -902,3 +911,21 @@ def revoke_invite(invite_id):
 def revoke_device(device_id):
     with conn() as c:
         c.execute("update app_devices set revoked=1 where id=?", (device_id,))
+
+
+def share_token(cid):
+    """The check's share token, made the first time it is shared."""
+    import secrets
+    with conn() as c:
+        r = c.execute("select token from share_links where check_id=?", (cid,)).fetchone()
+        if r:
+            return r[0]
+        tok = secrets.token_urlsafe(9)
+        c.execute("insert into share_links (token, check_id, created_at) values (?,?,?)", (tok, cid, now()))
+        return tok
+
+
+def check_for_share(token):
+    with conn() as c:
+        r = c.execute("select check_id from share_links where token=?", (token,)).fetchone()
+    return r[0] if r else None

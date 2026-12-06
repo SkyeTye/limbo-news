@@ -95,7 +95,7 @@ enum LimboAPI {
 
     static func data(_ path: String) async throws -> Data {
         #if DEBUG
-        if Demo.on, let d = Demo.frame() { return d }
+        if Demo.on, let d = Demo.frame(path) { return d }
         #endif
         let (data, resp) = try await URLSession.shared.data(for: request(path))
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw APIError(message: "Couldn't load that.") }

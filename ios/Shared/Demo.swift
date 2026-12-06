@@ -3,8 +3,9 @@ import Foundation
 #if DEBUG
 /// Debug builds only: launched with -demo, the app runs on sample data (Limbo/Demo) instead of the live site,
 /// so every screen can be walked through on the simulator. A running sample check moves one stage every 6 seconds.
-/// Other launch arguments open a screen: -demoOpen <check id>, -demoSheet doIt|know|settle, -demoSource <ref>,
-/// -demoScroll end, -demoAdd YES.
+/// Other launch arguments open a screen: -demoOpen <check id>, -demoSide evidence, -demoSource <ref>,
+/// -demoScroll end, -demoAdd YES, -demoFocus YES. Sample checks: demo-run (moves), demo-done, demo-old,
+/// demo-error (stopped), demo-closed (couldn't open), demo-nothing (nothing to check), demo-watch (watching the video).
 enum Demo {
     static let on = ProcessInfo.processInfo.arguments.contains("-demo")
     static let started = Date()
@@ -24,6 +25,7 @@ enum Demo {
     static func respond(_ path: String, method: String) -> JSON? {
         let step = min(6, Int(Date().timeIntervalSince(started) / 6))
         let key: String
+        if method == "POST" && path.hasSuffix("/share") { return decode(["ok": true, "url": "https://web-production-110a6.up.railway.app/s/demo"]) }
         if method == "POST" { return decode(["ok": true, "id": "demo-run"]) }
         switch path {
         case "/api/app/me": key = "me"
@@ -32,14 +34,18 @@ enum Demo {
         case "/api/check/demo-done": key = "done"
         case "/api/check/demo-old": key = "old"
         case "/api/check/demo-error": key = "error"
+        case "/api/check/demo-closed": key = "closed"
+        case "/api/check/demo-nothing": key = "nothing"
+        case "/api/check/demo-watch": key = "watch"
         default: return nil
         }
         guard let obj = all[key] else { return nil }
         return decode(obj)
     }
 
-    static func frame() -> Data? {
-        Bundle.main.url(forResource: "demo", withExtension: "jpg").flatMap { try? Data(contentsOf: $0) }
+    static func frame(_ path: String = "") -> Data? {
+        let name = path.hasSuffix("background.jpg") ? "demo-bg" : "demo"
+        return Bundle.main.url(forResource: name, withExtension: "jpg").flatMap { try? Data(contentsOf: $0) }
     }
 
     private static func decode(_ obj: Any) -> JSON? {

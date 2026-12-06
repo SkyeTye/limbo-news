@@ -8,8 +8,10 @@ final class CheckModel: ObservableObject {
 
     func load(_ id: String) async {
         do {
-            check = CheckDetail(try await LimboAPI.get("/api/check/\(id)"))
+            let c = CheckDetail(try await LimboAPI.get("/api/check/\(id)"))
+            check = c
             error = nil
+            LiveCheck.sync(c)
         } catch let e as APIError {
             if !e.signedOut { error = e.message }
         } catch {
@@ -18,104 +20,92 @@ final class CheckModel: ObservableObject {
     }
 }
 
-enum CheckSheet: String, Identifiable {
-    case doIt, know, settle
-    var id: String { rawValue }
+enum CheckSide: String {
+    case verdict, evidence
 }
 
+/// One check, answer first (Wrapped design, Round 5). While it runs, the checking screens (Round 3).
 struct CheckView: View {
     let checkID: String
     var open: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model = CheckModel()
-    @State private var sheet: CheckSheet?
+    @State private var side: CheckSide = .verdict
+    @State private var source: SourceItem?
     @State private var busy = false
-    /// Receipts already on the page. Ones that arrive later print in.
-    @State private var seen: Set<String>?
-    @State private var printingUntil = Date.distantPast
-    /// While it runs the page follows the printer, until you scroll yourself.
+    @State private var sharing = false
+    @State private var shareURL: URL?
+    @State private var shareError: String?
+    // The printer: receipts on the page in the order they arrived; ones already there when the page opened stay still.
+    @State private var shown: [String]?
+    @State private var queue: [String] = []
+    @State private var printingID: String?
     @State private var following = true
+    // Follow-ups
     @State private var followUp = ""
     @State private var asked: [String] = []
     @FocusState private var askFocused: Bool
 
-    private var finished: Bool {
-        guard let c = model.check else { return false }
-        return !c.running && c.status != "error" && !c.claim.isEmpty
+    private var look: CheckLook { model.check?.look ?? CheckLook(checkID: checkID, data: .null) }
+
+    /// A finished page with the ask bar: a 0.7 finding, or nothing to check.
+    private var hasBar: Bool {
+        guard let c = model.check, c.finished else { return false }
+        return c.has07 || isNothing(c)
+    }
+
+    private func isNothing(_ c: CheckDetail) -> Bool {
+        c.finished && !c.stopped && !c.couldntOpen && (!c.noClaim.isEmpty || (c.claim.isEmpty && c.status != "error"))
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let c = model.check {
-                        header(c)
-                        if c.running {
-                            progress(c)
-                        } else if c.status == "error" || c.claim.isEmpty {
-                            problem(c)
-                        } else {
-                            answer(c)
-                            rows(c)
-                            thread
-                        }
-                    } else if let error = model.error {
-                        Text(error).font(.geist(15)).foregroundStyle(Ink.muted).padding(.top, 40)
-                    } else {
-                        ProgressView().tint(Ink.text).frame(maxWidth: .infinity).padding(.top, 60)
+        ZStack {
+            CheckBackground(look: look, dim: (model.check?.running ?? false) ? 0.25 : 0)
+            TopScrim()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        page(proxy)
+                        Color.clear.frame(height: 1).id("end")
                     }
-                    Color.clear.frame(height: 1).id("end")
+                    .padding(.horizontal, 16)
+                    .padding(.top, 60)
+                    .padding(.bottom, 24)
+                    .animation(.easeInOut(duration: 0.35), value: side)
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 64)
-                .padding(.bottom, 24)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .modifier(StopsFollowing(following: $following))
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if finished { followUpBar }
-            }
-            .onChange(of: model.check?.receipts.map(\.id) ?? []) { _, ids in
-                landed(ids, proxy)
-            }
-            .onChange(of: askFocused) { _, on in
-                if on { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("end", anchor: .bottom) } }
-            }
-            .onChange(of: asked) { _, _ in
-                withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("end", anchor: .bottom) }
-            }
-            #if DEBUG
-            .task(id: model.check?.id) {
-                if Demo.arg("demoScroll") == "end", model.check != nil {
-                    try? await Task.sleep(nanoseconds: 400_000_000)
-                    proxy.scrollTo("end", anchor: .bottom)
+                .scrollDismissesKeyboard(.interactively)
+                .modifier(StopsFollowing(following: $following))
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let c = model.check {
+                        if c.running { StageBar(stage: c.stage) } else if hasBar { bottomArea(c) }
+                    }
                 }
+                .onChange(of: model.check?.receipts.map(\.id) ?? []) { _, ids in landed(ids, proxy) }
+                .onChange(of: askFocused) { _, on in
+                    if on { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("end", anchor: .bottom) } }
+                }
+                .onChange(of: asked) { _, _ in
+                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("end", anchor: .bottom) }
+                }
+                #if DEBUG
+                .task(id: model.check?.id) {
+                    if Demo.arg("demoScroll") == "end", model.check != nil {
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        proxy.scrollTo("end", anchor: .bottom)
+                    }
+                }
+                #endif
             }
-            #endif
         }
-        .overlay(alignment: .top) {
-            topBar
-                .background {
-                    // a soft fade so text scrolling under the floating buttons stays readable:
-                    // dark from the top of the screen down past the buttons, then fading out
-                    LinearGradient(stops: [.init(color: Ink.page.opacity(0.96), location: 0),
-                                           .init(color: Ink.page.opacity(0.92), location: 0.72),
-                                           .init(color: Ink.page.opacity(0), location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .padding(.bottom, -28)
-                        .ignoresSafeArea(edges: .top)
-                        .allowsHitTesting(false)
-                }
-        }
-        // In the background, so the blurred frame can't widen the page past the screen.
-        .background { background }
+        .overlay(alignment: .top) { topBar }
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { asked = FollowUps.load(checkID) }
         .task {
             await model.load(checkID)
-            if seen == nil, model.check != nil { seen = Set(model.check?.receipts.map(\.id) ?? []) }
+            if shown == nil, model.check != nil { shown = model.check?.receipts.map(\.id) ?? [] }
             #if DEBUG
-            if let which = Demo.arg("demoSheet").flatMap(CheckSheet.init(rawValue:)) { sheet = which }
+            if Demo.arg("demoSide") == "evidence" { side = .evidence }
+            if let ref = Demo.arg("demoSource") { source = model.check?.sources.first { $0.id == ref } }
             if Demo.arg("demoFocus") != nil { askFocused = true }
             #endif
             while !Task.isCancelled, model.check?.running ?? true {
@@ -123,43 +113,53 @@ struct CheckView: View {
                 await model.load(checkID)
             }
         }
-        .sheet(item: $sheet) { which in
-            if let c = model.check {
-                CheckSheetView(which: which, check: c)
-            }
+        .sheet(item: $source) { s in SourceSheet(source: s) }
+        .sheet(item: Binding(get: { shareURL.map(ShareItem.init) }, set: { if $0 == nil { shareURL = nil } })) { item in
+            ShareSheet(items: [item.url])
         }
     }
 
-    private var background: some View {
-        Ink.page
-            .overlay {
-                if let c = model.check, c.frame != nil {
-                    FrameImage(checkID: c.id, name: c.frame)
-                        .blur(radius: 26)
-                        .brightness(-0.25)
-                        .saturation(0.8)
-                        .scaleEffect(1.25)
-                    Color(red: 8 / 255, green: 8 / 255, blue: 10 / 255).opacity(0.55)
+    @ViewBuilder private func page(_ proxy: ScrollViewProxy) -> some View {
+        if let c = model.check {
+            if c.running {
+                CheckingScreen(check: c, receipts: onPage(c), printingID: printingID, printerLabel: printerLabel(c))
+            } else if c.couldntOpen {
+                StateCard(label: "Couldn't open the post", title: "We can't see this post.",
+                          text: "It may be private or deleted. If you can still watch it, try sharing it again, or send a screen recording.",
+                          button: busy ? "Starting" : "Try again") { retry(c) }
+                    .padding(.top, 40)
+            } else if c.stopped {
+                meta(c)
+                StateCard(label: "Check stopped", title: "Something went wrong on our end.",
+                          text: "Nothing you did. What we found so far is saved. Running it again starts a fresh check.",
+                          button: busy ? "Starting" : "Run it again") { retry(c) }
+            } else if isNothing(c) {
+                meta(c)
+                nothingCard(c)
+                keepAskingCard(["Think there's a fact in it we missed? Ask below."], tappable: false)
+                thread
+            } else if c.has07 {
+                meta(c)
+                if side == .verdict {
+                    verdictSide(c).transition(.opacity)
+                } else {
+                    evidenceSide(c).transition(.opacity)
                 }
+            } else {
+                meta(c)
+                olderCard(c)
             }
-            .clipped()
-            .ignoresSafeArea()
+        } else if let error = model.error {
+            StateCard(label: "Couldn't load", title: "This check didn't load.", text: error, button: "Try again") {
+                Task { await model.load(checkID) }
+            }
+            .padding(.top, 40)
+        } else {
+            ProgressView().tint(Wrap.white).frame(maxWidth: .infinity).padding(.top, 120)
+        }
     }
 
-    /// A new source came in: print it, buzz, and keep the printer in view.
-    private func landed(_ ids: [String], _ proxy: ScrollViewProxy) {
-        guard let known = seen else {
-            seen = Set(ids)  // what was already there when the page opened stays still
-            return
-        }
-        let fresh = ids.filter { !known.contains($0) }
-        guard !fresh.isEmpty else { return }
-        seen = known.union(fresh)
-        printingUntil = Date().addingTimeInterval(PrintIn.duration)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        guard following else { return }
-        withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo("printer", anchor: .bottom) }
-    }
+    // MARK: Top bar
 
     private var topBar: some View {
         HStack {
@@ -168,92 +168,242 @@ struct CheckView: View {
                     Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold))
                     Text("Checks").font(.geist(15, .medium))
                 }
-                .foregroundStyle(Ink.text)
-                .padding(.leading, 10)
-                .padding(.trailing, 14)
+                .foregroundStyle(Wrap.white)
+                .padding(.leading, 12)
+                .padding(.trailing, 16)
                 .frame(height: 44)
-                .glass(22)
+                .background(.black.opacity(0.45), in: Capsule())
             }
             Spacer()
-            if let c = model.check, let url = URL(string: c.url), !c.url.isEmpty {
-                ShareLink(item: url) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(Ink.text)
-                        .frame(width: 44, height: 44)
-                        .glass(22)
+            if let c = model.check, c.running {
+                ElapsedTimer(since: c.created)
+            } else if let c = model.check, c.has07 && c.status != "error" {
+                Button { Task { await share(c) } } label: {
+                    Group {
+                        if sharing { ProgressView().tint(Wrap.white) } else { Image(systemName: "square.and.arrow.up").font(.system(size: 16, weight: .medium)) }
+                    }
+                    .foregroundStyle(Wrap.white)
+                    .frame(width: 44, height: 44)
+                    .background(.black.opacity(0.45), in: Circle())
                 }
+                .accessibilityLabel("Share this check")
             }
         }
         .padding(.horizontal, 14)
         .padding(.top, 4)
-    }
-
-    private func header(_ c: CheckDetail) -> some View {
-        HStack(spacing: 14) {
-            Stamp(checkID: c.id, frame: c.frame, platform: c.platform, creator: c.creator, width: 78)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(c.claim.isEmpty ? "Reading the video" : "\u{201C}\(c.claim)\u{201D}")
-                    .font(.geist(16, .semibold))
-                    .foregroundStyle(Ink.text)
-                    .lineSpacing(2)
-                Text([c.creator, When.checked(c.created)].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.geist(12.5))
-                    .foregroundStyle(Ink.muted)
+        .padding(.bottom, 20)
+        .background {
+            // Scrolled content fades out under the floating buttons instead of colliding with them.
+            LinearGradient(stops: [.init(color: Wrap.ink.opacity(0.96), location: 0),
+                                   .init(color: Wrap.ink.opacity(0.88), location: 0.6),
+                                   .init(color: Wrap.ink.opacity(0), location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let shareError {
+                Text(shareError).font(.geist(12)).foregroundStyle(Wrap.white)
+                    .padding(8).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+                    .offset(y: 20).padding(.trailing, 14)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
     }
 
-    private func progress(_ c: CheckDetail) -> some View {
+    private func share(_ c: CheckDetail) async {
+        sharing = true
+        shareError = nil
+        do {
+            let out = try await LimboAPI.post("/api/check/\(c.id)/share")
+            shareURL = URL(string: out["url"].string)
+        } catch {
+            shareError = error.localizedDescription
+            Task { try? await Task.sleep(nanoseconds: 3_000_000_000); shareError = nil }
+        }
+        sharing = false
+    }
+
+    // MARK: Meta row
+
+    private func meta(_ c: CheckDetail) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    MonoLabel(c.status == "queued" ? "Waiting" : "Checking")
-                    Spacer()
-                    if !c.receipts.isEmpty { MonoLabel("\(c.receipts.count) \(c.receipts.count == 1 ? "source" : "sources")") }
-                }
-                PulsingTrack(stage: c.stage)
-                if !c.step.isEmpty {
-                    Text(c.step).font(.geist(13)).foregroundStyle(Ink.muted)
-                }
+            HStack(spacing: 10) {
+                CoverThumb(checkID: c.id, name: c.thumb)
+                Text([handle(c.creator), Platform.name(c.platform), When.checked(c.created)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.geist(13))
+                    .foregroundStyle(Wrap.meta)
+                    .lineLimit(1)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glass(24)
-            VStack(spacing: 0) {
-                VStack(spacing: 10) {
-                    ForEach(c.receipts) { r in
-                        let fresh = seen.map { !$0.contains(r.id) } ?? false
-                        let printing = fresh || (isNewest(r, in: c) && Date() < printingUntil)
-                        Receipt(source: r, tornOff: !printing)
-                            .modifier(PrintIn(active: fresh))
+            if !c.claim.isEmpty {
+                Text("\u{201C}\(c.claim)\u{201D}")
+                    .font(.geist(16))
+                    .foregroundStyle(Wrap.quote)
+                    .lineSpacing(2)
+                    .shadow(color: .black.opacity(0.5), radius: 6, y: 1)
+            }
+        }
+        .padding(.horizontal, 2)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Verdict side
+
+    private func verdictSide(_ c: CheckDetail) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 0) {
+                WrapLabel("Is it true")
+                Text(c.headline)
+                    .font(.archivo(headlineSize(c.headline)))
+                    .foregroundStyle(look.accent)
+                    .padding(.top, 10)
+                    .padding(.bottom, c.parts.isEmpty ? 0 : 14)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(c.parts) { p in PartRow(part: p) }
+            }
+            .wrapCard()
+            if !c.keepAsking.isEmpty { keepAskingCard(c.keepAsking.filter { !asked.contains($0) }, tappable: true) }
+            thread
+            checkAgain(c)
+        }
+    }
+
+    private func headlineSize(_ s: String) -> CGFloat {
+        s.count <= 40 ? 32 : (s.count <= 70 ? 26 : 23)
+    }
+
+    private func keepAskingCard(_ qs: [String], tappable: Bool) -> some View {
+        Group {
+            if !qs.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    WrapLabel("Keep asking")
+                    ForEach(qs, id: \.self) { q in
+                        if tappable {
+                            Button { send(q) } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text(q).font(.geist(15)).foregroundStyle(Wrap.white).multilineTextAlignment(.leading)
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Wrap.label).padding(.top, 3)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(q).font(.geist(15)).foregroundStyle(Wrap.body)
+                        }
                     }
                 }
-                .padding(.horizontal, 12)
-                .zIndex(1)
-                // While a receipt prints, the printer rides up under it so the paper comes out of the slot.
-                let printingNow = (seen.map { s in c.receipts.contains { !s.contains($0.id) } } ?? false) || Date() < printingUntil
-                Printer(label: printerLabel(c))
-                    .padding(.horizontal, -4)
-                    .padding(.top, c.receipts.isEmpty ? 0 : (printingNow ? -19 : 12))
-                    .animation(.easeOut(duration: 0.35), value: printingNow)
-                    .id("printer")
+                .wrapCard(16)
             }
-            .padding(.top, 2)
         }
     }
 
-    private func isNewest(_ r: SourceItem, in c: CheckDetail) -> Bool { c.receipts.last?.id == r.id }
+    // MARK: Evidence side
 
-    private func printerLabel(_ c: CheckDetail) -> String {
-        let n = c.receipts.count
-        if c.phase == "answer" || c.phase == "done" { return "Writing the finding" }
-        if c.status == "queued" { return "Waiting to start" }
-        if Date() < printingUntil, n > 0 { return "Printing source \(n)" }
-        if c.phase.isEmpty || c.phase == "claim" { return n == 0 ? "Getting ready to print" : "Looking for source \(n + 1)" }
-        return "Looking for source \(n + 1)"
+    private func evidenceSide(_ c: CheckDetail) -> some View {
+        let chain = c.sources.filter { $0.ref.hasPrefix("S") }
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("The evidence").font(.archivo(22)).foregroundStyle(look.accent).accessibilityAddTraits(.isHeader)
+                Spacer()
+                WrapLabel("\(c.sources.count) \(c.sources.count == 1 ? "source" : "sources")")
+            }
+            .padding(.horizontal, 2)
+            if !c.who.isEmpty || !chain.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    WrapLabel("Where it comes from")
+                    if !chain.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(Array(chain.prefix(6).enumerated()), id: \.element.id) { i, s in
+                                if i > 0 { Image(systemName: "arrow.left").font(.system(size: 9, weight: .bold)).foregroundStyle(Wrap.off) }
+                                Circle().fill(Wrap.source(s.kind)).frame(width: 9, height: 9)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .accessibilityHidden(true)
+                    }
+                    if !c.who.isEmpty { Text(c.who).font(.geist(15)).foregroundStyle(Wrap.body).lineSpacing(2) }
+                }
+                .wrapCard()
+            }
+            if !c.settle.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    WrapLabel("What would settle it").padding(.bottom, 4)
+                    ForEach(c.settle) { d in SettleRow(doc: d) }
+                }
+                .wrapCard()
+            }
+            if !c.sources.isEmpty {
+                WrapLabel("Exact words from the sources").padding(.horizontal, 2).padding(.top, 4)
+                ForEach(c.sources) { s in
+                    Button { source = s } label: { SourceCard(source: s) }.buttonStyle(.plain)
+                }
+            }
+            checkAgain(c)
+        }
+    }
+
+    // MARK: Other endings
+
+    private func nothingCard(_ c: CheckDetail) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            WrapLabel("What we found")
+            Text(c.noClaim.lowercased().contains("opinion") ? "Nothing here to check. It's an opinion." : "Nothing here to check.")
+                .font(.archivo(26))
+                .foregroundStyle(look.accent)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("We look for a fact the post rests on, like a number, an event or a quote. This post doesn't have one, so there's nothing to prove or disprove.")
+                .font(.geist(15))
+                .foregroundStyle(Wrap.body)
+                .lineSpacing(2)
+            if !c.noClaim.isEmpty {
+                Text(c.noClaim).font(.geist(14)).foregroundStyle(Wrap.label).lineSpacing(2)
+            }
+        }
+        .wrapCard()
+    }
+
+    private func olderCard(_ c: CheckDetail) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            WrapLabel("Older check")
+            Text("This one only traced who said it.")
+                .font(.archivo(23))
+                .foregroundStyle(look.accent)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("It didn't look for the documents that would settle it.")
+                .font(.geist(15)).foregroundStyle(Wrap.body)
+            if !c.headline.isEmpty {
+                Text("Compared with where it started: \(c.headline)").font(.geist(14)).foregroundStyle(Wrap.label)
+            }
+            if !c.who.isEmpty { Text(c.who).font(.geist(14)).foregroundStyle(Wrap.body) }
+            PillButton(title: busy ? "Starting" : "Check if it's true") { retry(c) }.padding(.top, 4)
+        }
+        .wrapCard()
+    }
+
+    private func retry(_ c: CheckDetail) {
+        Task {
+            busy = true
+            if let out = try? await LimboAPI.post("/api/check/\(c.id)/retry", ["pipeline": "0.7"]) {
+                let id = out["id"].string
+                if !id.isEmpty { open(id) }
+            }
+            busy = false
+        }
+    }
+
+    private func checkAgain(_ c: CheckDetail) -> some View {
+        Button { retry(c) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
+                Text(busy ? "Starting" : "Check again").font(.geist(14, .medium))
+            }
+            .foregroundStyle(Wrap.meta)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+        }
+        .disabled(busy)
     }
 
     // MARK: Follow-ups
@@ -261,81 +411,53 @@ struct CheckView: View {
     @ViewBuilder private var thread: some View {
         ForEach(Array(asked.enumerated()), id: \.offset) { _, q in
             VStack(alignment: .leading, spacing: 6) {
-                MonoLabel("You asked")
-                Text(q).font(.geist(16, .medium)).foregroundStyle(Ink.text).lineSpacing(2)
+                WrapLabel("You asked")
+                Text(q).font(.geist(16, .medium)).foregroundStyle(Wrap.white).lineSpacing(2)
                 Text("Saved with this check. Limbo can't answer follow-ups yet, so nothing is checking it right now.")
                     .font(.geist(13.5))
-                    .foregroundStyle(Ink.dim)
+                    .foregroundStyle(Wrap.label)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glass(20)
+            .wrapCard(16)
             .transition(.scale(scale: 0.96).combined(with: .opacity))
         }
     }
 
-    private var suggestions: [String] {
-        (model.check?.keepAsking ?? []).filter { !asked.contains($0) }
-    }
-
-    private var followUpBar: some View {
-        VStack(spacing: 8) {
-            if askFocused && followUp.trimmingCharacters(in: .whitespaces).isEmpty && !suggestions.isEmpty {
-                ForEach(suggestions.prefix(2), id: \.self) { q in
-                    Button { send(q) } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("KEEP ASKING").font(.mono(10.5)).tracking(1).foregroundStyle(Ink.muted)
-                            Text(q).font(.geist(15)).foregroundStyle(Ink.text).multilineTextAlignment(.leading)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Ink.page.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(.white.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                    }
-                    .buttonStyle(.plain)
-                    .transition(.opacity)
-                }
-            }
+    private func bottomArea(_ c: CheckDetail) -> some View {
+        let canEvidence = c.has07 && !c.sources.isEmpty || c.has07 && !c.settle.isEmpty
+        return HStack(spacing: 10) {
+            SideToggle(side: $side, evidenceOn: canEvidence)
             HStack(spacing: 8) {
-                TextField("", text: $followUp, prompt: Text("Ask a follow-up\u{2026}").foregroundColor(Ink.dim))
+                TextField("", text: $followUp, prompt: Text("Ask about this").foregroundColor(Wrap.label))
                     .font(.geist(15))
-                    .foregroundStyle(Ink.text)
+                    .foregroundStyle(Wrap.white)
                     .focused($askFocused)
                     .submitLabel(.send)
                     .onSubmit { send(followUp) }
-                if !followUp.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Button { send(followUp) } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(Ink.page)
-                            .frame(width: 40, height: 40)
-                            .background(Ink.text, in: Circle())
-                    }
-                    .accessibilityLabel("Send")
+                Button { send(followUp) } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Wrap.ink)
+                        .frame(width: 32, height: 32)
+                        .background(look.accent, in: Circle())
                 }
+                .opacity(followUp.trimmingCharacters(in: .whitespaces).isEmpty ? 0.45 : 1)
+                .accessibilityLabel("Send")
             }
-            .padding(.leading, 18)
+            .padding(.leading, 16)
             .padding(.trailing, 6)
-            .frame(height: 52)
-            .glass(26)
+            .frame(height: 44)
+            .background(Wrap.toggle, in: Capsule())
         }
         .padding(.horizontal, 14)
-        .padding(.top, 8)
+        .padding(.top, 22)
         .padding(.bottom, 8)
         .background {
-            // fade the page out behind the bar so rows don't show through it
-            LinearGradient(stops: [.init(color: Ink.page.opacity(0), location: 0),
-                                   .init(color: Ink.page.opacity(0.92), location: 0.4),
-                                   .init(color: Ink.page.opacity(0.97), location: 1)],
+            LinearGradient(stops: [.init(color: Color(hex: 0x0C0B0F).opacity(0), location: 0),
+                                   .init(color: Color(hex: 0x0C0B0F).opacity(0.96), location: 0.55)],
                            startPoint: .top, endPoint: .bottom)
-                .padding(.top, -24)
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
         }
-        .animation(.easeOut(duration: 0.2), value: askFocused)
     }
 
     private func send(_ text: String) {
@@ -346,269 +468,250 @@ struct CheckView: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         followUp = ""
         askFocused = false
+        side = .verdict
         guard !asked.contains(q) else { return }
         withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { asked.append(q) }
         FollowUps.save(checkID, asked)
     }
 
-    private func problem(_ c: CheckDetail) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            MonoLabel(c.status == "error" ? "This check stopped" : "Nothing to check")
-            Text(c.status == "error" ? (c.error.isEmpty ? "Something went wrong." : c.error) :
-                    "Limbo didn't find a checkable claim in this video. Opinions, jokes and predictions aren't checked.")
-                .font(.geist(15))
-                .foregroundStyle(Ink.soft)
-            if c.status == "error" { againButton(c) }
+    // MARK: Printer
+
+    private func landed(_ ids: [String], _ proxy: ScrollViewProxy) {
+        guard let have = shown else {
+            shown = ids
+            return
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glass(24)
+        let fresh = ids.filter { !have.contains($0) && !queue.contains($0) && $0 != printingID }
+        guard !fresh.isEmpty else { return }
+        queue += fresh
+        if printingID == nil { printNext(proxy) }
     }
 
-    private func answer(_ c: CheckDetail) -> some View {
-        VStack(spacing: 0) {
-            LinearGradient(colors: [Ink.lilacSoft, Ink.sky], startPoint: .leading, endPoint: .trailing).frame(height: 4)
-            VStack(alignment: .leading, spacing: 10) {
-                if !c.who.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        MonoLabel("Who said it")
-                        Text(c.who).font(.geist(14.5)).foregroundStyle(Ink.soft).lineSpacing(2)
-                    }
-                    Rectangle().fill(.white.opacity(0.1)).frame(height: 1)
-                }
-                MonoLabel("Is it true")
-                if c.has07 {
-                    if !c.headline.isEmpty {
-                        Text(c.headline)
-                            .font(.geist(21, .semibold))
-                            .tracking(-0.2)
-                            .foregroundStyle(Ink.text)
-                            .lineSpacing(2)
-                    }
-                    ForEach(Array(c.lines.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.geist(14.5)).foregroundStyle(Ink.text).lineSpacing(2)
-                    }
-                } else {
-                    Text("This older check only traced who said it. It didn't look for the documents that would settle it.")
-                        .font(.geist(15))
-                        .foregroundStyle(Ink.soft)
-                    if !c.headline.isEmpty {
-                        Text("Compared with where it started: \(c.headline)")
-                            .font(.geist(13))
-                            .foregroundStyle(Ink.muted)
-                    }
-                    againButton(c, label: "Check if it's true")
-                }
-                if !c.sources.isEmpty {
-                    Text("\(c.sources.count) \(c.sources.count == 1 ? "source" : "sources")")
-                        .font(.mono(12))
-                        .foregroundStyle(Ink.muted)
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 18)
+    private func printNext(_ proxy: ScrollViewProxy) {
+        guard !queue.isEmpty else { printingID = nil; return }
+        let id = queue.removeFirst()
+        printingID = id
+        shown = (shown ?? []) + [id]
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if following { withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo("printer", anchor: .bottom) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + PrintIn.duration + 0.25) {
+            guard printingID == id else { return }
+            printNext(proxy)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glass(24)
     }
 
-    private func againButton(_ c: CheckDetail, label: String = "Try again") -> some View {
-        Button {
-            Task {
-                busy = true
-                if let out = try? await LimboAPI.post("/api/check/\(c.id)/retry", ["pipeline": "0.7"]) {
-                    let id = out["id"].string
-                    if !id.isEmpty { open(id) }
-                }
-                busy = false
-            }
-        } label: {
-            Text(busy ? "Starting" : label)
-                .font(.geist(15, .semibold))
-                .padding(.horizontal, 18)
-                .frame(height: 42)
-                .background(Ink.text)
-                .foregroundStyle(Ink.page)
-                .clipShape(Capsule())
-        }
-        .disabled(busy)
-        .padding(.top, 4)
+    private func onPage(_ c: CheckDetail) -> [SourceItem] {
+        let byID = Dictionary(c.receipts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return (shown ?? []).compactMap { byID[$0] }
     }
 
-    @ViewBuilder private func rows(_ c: CheckDetail) -> some View {
-        let items: [(CheckSheet, String, String)] = [
-            (.doIt, "What you can do", c.canDo.isEmpty ? "" : "\(c.canDo.count) \(c.canDo.count == 1 ? "step" : "steps")"),
-            (.know, "How we know", c.sources.isEmpty ? "" : "\(c.sources.count) \(c.sources.count == 1 ? "source" : "sources")"),
-            (.settle, "What would settle it", c.settle.isEmpty ? "" : "\(c.settle.count) \(c.settle.count == 1 ? "document" : "documents")"),
-        ].filter { !$0.2.isEmpty }
-        if !items.isEmpty {
-            VStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.offset) { i, item in
-                    if i > 0 { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
-                    Button { sheet = item.0 } label: {
-                        HStack(spacing: 10) {
-                            Text(item.1).font(.geist(16, .medium)).foregroundStyle(Ink.text)
-                            Spacer()
-                            if item.0 == .know {
-                                HStack(spacing: 3) {
-                                    ForEach(c.sources.prefix(8)) { s in
-                                        Circle().fill(Ink.label(s.kind)).frame(width: 6, height: 6)
-                                    }
-                                }
-                            }
-                            Text(item.2).font(.mono(13)).foregroundStyle(Ink.muted)
-                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.muted)
-                        }
-                        .padding(.horizontal, 18)
-                        .frame(height: 56)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .glass(22)
-        }
+    private func printerLabel(_ c: CheckDetail) -> String {
+        let n = onPage(c).count
+        if c.phase == "answer" || c.phase == "done" { return "Writing the answer" }
+        if c.status == "queued" { return "Waiting to start" }
+        if printingID != nil, n > 0 { return "Printing source \(n)" }
+        return "Looking for source \(n + 1)"
     }
 }
 
-/// A source printed like a receipt while the check runs.
-struct Receipt: View {
-    let source: SourceItem
-    /// While it prints, the bottom edge is still in the printer: square, no shadow.
-    var tornOff = true
+func handle(_ creator: String) -> String {
+    let t = creator.trimmingCharacters(in: .whitespaces)
+    return t.isEmpty ? "" : (t.hasPrefix("@") ? t : "@" + t)
+}
+
+/// One part of the claim: the question, its result chip, and the line under it.
+struct PartRow: View {
+    let part: PartResult
 
     var body: some View {
+        let (word, color) = Wrap.result(part.result)
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(source.name.uppercased()).lineLimit(1)
-                Spacer()
-                Text(source.date)
+            Rectangle().fill(.white.opacity(0.08)).frame(height: 1).padding(.bottom, 8)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(part.question).font(.geist(15, .semibold)).foregroundStyle(Wrap.white).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Chip(text: word, color: color)
             }
-            .font(.mono(10))
-            .tracking(0.6)
-            .foregroundStyle(Color(hex: 0x4A4A52))
-            Text(source.quote)
-                .font(.geist(14))
-                .foregroundStyle(Ink.paperInk)
-                .lineSpacing(1.5)
-                .lineLimit(4)
-            HStack(spacing: 8) {
-                if !source.kindName.isEmpty {
-                    Text(source.kindName.uppercased())
-                        .font(.mono(9.5))
-                        .tracking(0.6)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Ink.label(source.kind))
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
-                }
-                if !source.passage.isEmpty && !source.title.isEmpty {
-                    Text(source.title)
-                        .font(.geist(11.5))
-                        .foregroundStyle(Color(hex: 0x6A6A72))
-                        .lineLimit(1)
-                }
+            if !part.line.isEmpty {
+                Text(part.line).font(.geist(14)).foregroundStyle(Wrap.body).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LinearGradient(colors: [.white, Ink.paper], startPoint: .top, endPoint: .bottom))
-        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: tornOff ? 6 : 0,
-                                          bottomTrailingRadius: tornOff ? 6 : 0, topTrailingRadius: 6))
-        .shadow(color: .black.opacity(tornOff ? 0.35 : 0), radius: 5, y: 2)
+        .padding(.bottom, 12)
+        .accessibilityElement(children: .combine)
     }
 }
 
-/// Feeds a receipt out of the printer: it grows from its top edge down, like paper coming out of a slot.
-struct PrintIn: ViewModifier {
-    static let duration: TimeInterval = 2.6
-    let active: Bool
-    @State private var progress: CGFloat = 1
-    @State private var height: CGFloat = 0
-
-    func body(content: Content) -> some View {
-        content
-            .fixedSize(horizontal: false, vertical: true)
-            .background(GeometryReader { g in
-                Color.clear.onAppear { height = g.size.height }.onChange(of: g.size.height) { _, h in height = h }
-            })
-            .frame(height: height > 0 ? height * progress : nil, alignment: .top)
-            .clipped()
-            .onAppear {
-                guard active else { return }
-                progress = 0
-                withAnimation(.linear(duration: PrintIn.duration)) { progress = 1 }
-            }
-    }
-}
-
-/// The printer the receipts come out of while a check runs.
-struct Printer: View {
-    let label: String
-    @State private var blink = false
+/// A settling document: its name, status, and what it would show. Tap for who holds it and how to get it.
+struct SettleRow: View {
+    let doc: SettleDoc
+    @State private var open = false
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            Circle()
-                .fill(Ink.lilac)
-                .frame(width: 7, height: 7)
-                .shadow(color: Ink.lilac, radius: 4)
-                .opacity(blink ? 0.35 : 1)
-                .padding(.bottom, 3)
-            Text(label.uppercased())
-                .font(.mono(11))
-                .tracking(0.9)
-                .foregroundStyle(Ink.dim)
-                .contentTransition(.opacity)
-                .animation(.easeInOut(duration: 0.25), value: label)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
-        .frame(height: 54, alignment: .bottom)
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .top) {
-            // the slot
-            Capsule()
-                .fill(Color(hex: 0x050507))
-                .overlay(Capsule().strokeBorder(.black.opacity(0.9), lineWidth: 1))
-                .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.14)).frame(height: 1).offset(y: 1) }
-                .frame(height: 5)
-                .padding(.horizontal, 12)
-                .padding(.top, 5)
-        }
-        .glass(18)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) { blink = true }
-        }
-    }
-}
-
-/// Scrolling the page yourself stops it from jumping to each new receipt.
-struct StopsFollowing: ViewModifier {
-    @Binding var following: Bool
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { _, phase in
-                if phase == .interacting { following = false }
+        let (word, color) = Wrap.docStatus(doc.status)
+        Button { withAnimation(.easeInOut(duration: 0.2)) { open.toggle() } } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Rectangle().fill(.white.opacity(0.08)).frame(height: 1).padding(.vertical, 8)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(doc.name).font(.geist(15, .semibold)).foregroundStyle(Wrap.white).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Chip(text: word, color: color)
+                }
+                if !doc.wouldShow.isEmpty {
+                    Text(doc.wouldShow).font(.geist(14)).foregroundStyle(Wrap.body).multilineTextAlignment(.leading)
+                }
+                if open {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !doc.reason.isEmpty { Text(doc.reason).font(.geist(14)).foregroundStyle(Wrap.white) }
+                        if !doc.holder.isEmpty { Text("Held by \(doc.holder)").font(.geist(13)).foregroundStyle(Wrap.label) }
+                        if !doc.howToGet.isEmpty { Text(doc.howToGet).font(.geist(13)).foregroundStyle(Wrap.label) }
+                    }
+                    .multilineTextAlignment(.leading)
+                }
             }
-        } else {
-            content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A source's exact words, with a bar in its label color.
+struct SourceCard: View {
+    let source: SourceItem
+
+    var body: some View {
+        let color = Wrap.source(source.kind)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(source.name).font(.geist(14, .semibold)).foregroundStyle(Wrap.white).lineLimit(1)
+                Spacer()
+                if !source.date.isEmpty { Text(String(source.date.suffix(4))).font(.mono(11)).foregroundStyle(Wrap.label) }
+            }
+            Text(source.quote)
+                .font(.geist(15))
+                .foregroundStyle(Wrap.quote)
+                .lineSpacing(2)
+                .multilineTextAlignment(.leading)
+                .lineLimit(6)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) { Rectangle().fill(color).frame(width: 2) }
+            if !source.tells.isEmpty {
+                Text(source.tells).font(.geist(13.5)).foregroundStyle(Wrap.body).multilineTextAlignment(.leading)
+            }
+            if !source.kindName.isEmpty { Chip(text: source.kindName, color: color) }
+        }
+        .wrapCard(16)
+    }
+}
+
+/// Verdict / Evidence: the side you're on shows as an icon in a white pill, the other side as its word.
+struct SideToggle: View {
+    @Binding var side: CheckSide
+    var evidenceOn = true
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment(.verdict, icon: "checkmark", word: "Verdict")
+            segment(.evidence, icon: "doc.text", word: "Evidence")
+        }
+        .padding(3)
+        .background(Wrap.toggle, in: Capsule())
+    }
+
+    @ViewBuilder private func segment(_ s: CheckSide, icon: String, word: String) -> some View {
+        let on = side == s
+        let off = s == .evidence && !evidenceOn
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            side = s
+        } label: {
+            Group {
+                if on {
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Wrap.ink)
+                        .frame(width: 46, height: 38)
+                        .background(Wrap.white, in: Capsule())
+                } else {
+                    Text(word)
+                        .font(.geist(14, .semibold))
+                        .foregroundStyle(off ? Wrap.off : Wrap.meta)
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(off)
+        .accessibilityLabel(word)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A full card for an ending that isn't an answer (couldn't open, stopped).
+struct StateCard: View {
+    let label: String
+    let title: String
+    let text: String
+    let button: String
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            WrapLabel(label)
+            Text(title).font(.archivo(24)).foregroundStyle(Wrap.white).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.geist(15)).foregroundStyle(Wrap.body).lineSpacing(2)
+            PillButton(title: button, action: action).padding(.top, 4)
+        }
+        .wrapCard(20)
+    }
+}
+
+struct PillButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.geist(15, .semibold))
+                .padding(.horizontal, 20)
+                .frame(height: 44)
+                .background(Wrap.white, in: Capsule())
+                .foregroundStyle(Wrap.ink)
         }
     }
 }
 
-/// Follow-up questions, kept on this phone per check until the server can answer them.
-enum FollowUps {
-    static func load(_ id: String) -> [String] {
-        UserDefaults.standard.stringArray(forKey: "followups.\(id)") ?? []
-    }
+/// m:ss since the check started.
+struct ElapsedTimer: View {
+    let since: Date?
 
-    static func save(_ id: String, _ qs: [String]) {
-        UserDefaults.standard.set(qs, forKey: "followups.\(id)")
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { t in
+            let s = max(0, Int(t.date.timeIntervalSince(since ?? t.date)))
+            Text(s >= 3600 ? "\(s / 3600)h" : String(format: "%d:%02d", s / 60, s % 60))
+                .font(.mono(13, .medium))
+                .monospacedDigit()
+                .foregroundStyle(Wrap.white)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(.black.opacity(0.45), in: Capsule())
+        }
+        .accessibilityLabel("Time so far")
     }
+}
+
+struct ShareItem: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }

@@ -2,89 +2,111 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
+/// Lock screen and Dynamic Island for a running check (Wrapped design, Mini boards).
 struct CheckLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CheckActivityAttributes.self) { context in
             LockScreenView(context: context)
-                .activityBackgroundTint(Ink.page)
-                .activitySystemActionForegroundColor(Ink.text)
+                .activityBackgroundTint(Wrap.ink.opacity(0.92))
+                .activitySystemActionForegroundColor(Wrap.white)
         } dynamicIsland: { context in
-            DynamicIsland {
+            let s = context.state
+            let done = s.stage >= 3
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Text("LIMBO")
-                        .font(.mono(11))
-                        .tracking(1.1)
-                        .foregroundStyle(Ink.muted)
-                        .padding(.leading, 6)
+                    PaletteOrb(palette: s.palette, size: 44).padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(CheckStage.name(context.state.stage))
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Ink.text)
+                    Text(done ? "DONE" : "\(s.stage + 1) OF 3")
+                        .font(.mono(11, .medium)).tracking(1).foregroundStyle(Wrap.purple)
                         .padding(.trailing, 6)
+                }
+                DynamicIslandExpandedRegion(.center) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(done ? "LIMBO · DONE" : "CHECKING · \(CheckStage.name(s.stage).uppercased())")
+                            .font(.mono(10.5, .medium)).tracking(1).foregroundStyle(Wrap.purple)
+                        Text(s.claim.isEmpty ? "Reading the video" : s.claim)
+                            .font(.geist(14, .medium)).foregroundStyle(Wrap.white).lineLimit(2)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 8) {
-                        StageTrack(stage: context.state.stage)
-                        Text(context.state.detail)
-                            .font(.system(size: 13))
-                            .foregroundStyle(Ink.muted)
-                            .lineLimit(1)
+                        if done {
+                            Text(s.verdict.isEmpty ? s.detail : s.verdict)
+                                .font(.archivo(17)).foregroundStyle(accent(s)).lineLimit(2)
+                        } else {
+                            Text(s.detail).font(.geist(13)).foregroundStyle(Wrap.meta).lineLimit(1)
+                            WrapTrack(stage: s.stage, animated: false)
+                        }
                     }
                     .padding(.horizontal, 6)
                 }
             } compactLeading: {
-                Mark()
+                PaletteOrb(palette: s.palette, size: 22)
             } compactTrailing: {
-                Text(CheckStage.name(context.state.stage))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Ink.text)
+                if done {
+                    Text(short(s.verdict.isEmpty ? s.detail : s.verdict))
+                        .font(.geist(12, .semibold)).foregroundStyle(accent(s)).lineLimit(1).frame(maxWidth: 110)
+                } else {
+                    Text("\(s.stage + 1)/3").font(.mono(13, .medium)).foregroundStyle(Wrap.purple)
+                }
             } minimal: {
-                Mark()
+                PaletteOrb(palette: s.palette, size: 22)
             }
-            .keylineTint(Ink.lilac)
+            .keylineTint(Wrap.purple)
         }
     }
 }
 
-private struct Mark: View {
-    var body: some View {
-        Text("L")
-            .font(.system(size: 14, weight: .bold))
-            .foregroundStyle(Ink.lilac)
-    }
+private func accent(_ s: CheckActivityAttributes.ContentState) -> Color {
+    s.palette.count > 4 ? (Color(hexString: s.palette[4]) ?? Wrap.purple) : Wrap.purple
+}
+
+/// The verdict in short for the compact island: its first sentence.
+private func short(_ v: String) -> String {
+    let first = v.split(separator: ".", maxSplits: 1).first.map(String.init) ?? v
+    return first.trimmingCharacters(in: .whitespaces)
 }
 
 private struct LockScreenView: View {
     let context: ActivityViewContext<CheckActivityAttributes>
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("LIMBO · NOW")
-                    .font(.mono(11))
-                    .tracking(1.1)
-                    .foregroundStyle(Ink.muted)
-                Spacer()
-                Text(context.attributes.topic)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Ink.muted)
-                    .lineLimit(1)
-            }
-            StageTrack(stage: context.state.stage)
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { i in
-                    Text(CheckStage.names[i])
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(i <= context.state.stage ? Ink.text : Ink.muted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        let s = context.state
+        let done = s.stage >= 3
+        ZStack {
+            LinearGradient(colors: orbColors(s.palette).map { $0.opacity(0.5) }, startPoint: .topTrailing, endPoint: .bottomLeading)
+            Wrap.ink.opacity(0.5)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(done ? "LIMBO · DONE" : "LIMBO · CHECKING")
+                        .font(.mono(11, .medium)).tracking(1.1).foregroundStyle(Wrap.purple)
+                    Spacer()
+                    if done {
+                        EmptyView()
+                    } else {
+                        Text("\(s.stage + 1) OF 3").font(.mono(11, .medium)).tracking(1).foregroundStyle(Wrap.meta)
+                    }
+                }
+                Text(s.claim.isEmpty ? (context.attributes.topic.isEmpty ? "Reading the video" : context.attributes.topic) : s.claim)
+                    .font(.geist(15, .medium)).foregroundStyle(Wrap.white).lineLimit(2)
+                if done {
+                    Text(s.verdict.isEmpty ? s.detail : s.verdict)
+                        .font(.archivo(19)).foregroundStyle(accent(s)).lineLimit(2)
+                } else {
+                    HStack(spacing: 8) {
+                        Circle().fill(Wrap.purple).frame(width: 7, height: 7)
+                        Text(s.detail).font(.geist(13)).foregroundStyle(Wrap.meta).lineLimit(1)
+                        Spacer()
+                        Text(timerInterval: context.attributes.started...Date.distantFuture, countsDown: false)
+                            .font(.mono(12)).monospacedDigit().foregroundStyle(Wrap.meta)
+                            .frame(width: 50, alignment: .trailing)
+                    }
+                    WrapTrack(stage: s.stage, labels: true, animated: false)
                 }
             }
-            Text(context.state.detail)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Ink.text)
-                .lineLimit(2)
+            .padding(16)
         }
-        .padding(16)
     }
 }

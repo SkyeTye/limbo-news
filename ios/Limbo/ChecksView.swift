@@ -12,6 +12,7 @@ final class ChecksModel: ObservableObject {
             let out = try await LimboAPI.get("/api/checks")
             checks = out["checks"].array.map(CheckSummary.init)
             error = nil
+            for c in checks where c.running || Date().timeIntervalSince(c.created ?? .distantPast) < 20 * 60 { LiveCheck.sync(c) }
         } catch let e as APIError {
             if !e.signedOut { error = e.message }
         } catch {
@@ -21,34 +22,32 @@ final class ChecksModel: ObservableObject {
     }
 }
 
+/// The Checks page (Wrapped design, Round 6): live rows on top, done rows with each check's glow, a paste bar.
 struct ChecksView: View {
     @EnvironmentObject private var session: Session
     @StateObject private var model = ChecksModel()
     @State private var path: [String] = []
-    @State private var query = ""
-    @State private var adding = false
-
-    private var shown: [CheckSummary] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return model.checks }
-        return model.checks.filter { "\($0.claim) \($0.creator) \($0.result)".lowercased().contains(q) }
-    }
+    @State private var link = ""
+    @State private var starting = false
+    @State private var startError: String?
+    @FocusState private var linkFocused: Bool
 
     var body: some View {
         NavigationStack(path: $path) {
-            ZStack(alignment: .bottom) {
-                Ink.page.ignoresSafeArea()
+            ZStack {
+                background
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
                         header
                         content
                     }
                     .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                    .padding(.bottom, 110)
+                    .padding(.top, 6)
+                    .padding(.bottom, 20)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .refreshable { await reload() }
-                bottomBar
+                .safeAreaInset(edge: .bottom, spacing: 0) { pasteBar }
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: String.self) { id in
@@ -58,21 +57,13 @@ struct ChecksView: View {
         .task {
             #if DEBUG
             if let id = Demo.arg("demoOpen") { path.append(id) }
-            if Demo.arg("demoAdd") != nil { adding = true }
+            if Demo.arg("demoAdd") != nil { link = "https://www.tiktok.com/@demo/video/1"; linkFocused = true }
             #endif
             await reload()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: model.checks.contains(where: \.running) ? 5_000_000_000 : 30_000_000_000)
                 await model.load()
             }
-        }
-        .sheet(isPresented: $adding) {
-            NewCheckSheet { id in
-                adding = false
-                Task { await reload() }
-                path.append(id)
-            }
-            .environmentObject(session)
         }
     }
 
@@ -82,278 +73,245 @@ struct ChecksView: View {
         _ = await (a, b)
     }
 
+    /// The latest check's glow, faint, behind the whole page.
+    private var background: some View {
+        ZStack {
+            if let latest = model.checks.first(where: { $0.look.background != nil }) {
+                CheckBackground(look: latest.look)
+                    .opacity(0.45)
+            }
+            LinearGradient(colors: [Wrap.ink.opacity(0.2), Wrap.ink.opacity(0.85)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        }
+        .background(Wrap.ink.ignoresSafeArea())
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                LimboMark(size: 26)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
                 Text("Checks")
-                    .font(.geist(34, .bold))
-                    .tracking(-0.7)
-                    .foregroundStyle(Ink.text)
+                    .font(.archivo(30, wide: true))
+                    .foregroundStyle(Wrap.white)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Menu {
                     if !session.name.isEmpty { Text("Signed in as \(session.name)") }
+                    if let left = session.checksLeft { Text("\(left) \(left == 1 ? "check" : "checks") left today") }
                     Button("Sign out", role: .destructive) { session.signOut() }
                 } label: {
-                    Image(systemName: "person.crop.circle")
-                        .font(.system(size: 22))
-                        .foregroundStyle(Ink.muted)
-                        .frame(width: 44, height: 44)
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Wrap.white)
+                        .frame(width: 40, height: 40)
+                        .background(.white.opacity(0.1), in: Circle())
                 }
+                .accessibilityLabel("Settings")
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 4)
             if let left = session.checksLeft, left <= 3 {
                 Text(left == 0 ? "No checks left today. Everyone testing shares one daily limit." :
                         "\(left) \(left == 1 ? "check" : "checks") left today. Everyone testing shares one daily limit.")
                     .font(.geist(13))
-                    .foregroundStyle(Ink.amber)
-                    .padding(.horizontal, 8)
+                    .foregroundStyle(Color(hex: 0xFFD59A))
+                    .padding(.horizontal, 4)
             }
         }
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder private var content: some View {
-        let live = shown.filter(\.running)
-        let today = shown.filter { !$0.running && When.isToday($0.created) }
-        let earlier = shown.filter { !$0.running && !When.isToday($0.created) }
         if let error = model.error, model.checks.isEmpty {
-            Text(error)
-                .font(.geist(15))
-                .foregroundStyle(Ink.muted)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 30)
-        } else if model.loaded && shown.isEmpty {
-            Text(query.isEmpty ? "No checks yet. Share a TikTok or Instagram video to Limbo, or tap + and paste a link." : "Nothing matches that.")
-                .font(.geist(15))
-                .foregroundStyle(Ink.muted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 30)
-                .padding(.horizontal, 8)
-        }
-        if !live.isEmpty {
-            MonoLabel("Checking now").padding(.horizontal, 8)
-            ForEach(live) { c in
-                Button { path.append(c.id) } label: { LiveCard(check: c) }.buttonStyle(.plain)
+            StateCard(label: "Couldn't load", title: "Your checks didn't load.", text: error, button: "Try again") {
+                Task { await reload() }
             }
-        }
-        if !today.isEmpty {
-            MonoLabel("Today").padding(.horizontal, 8)
-            ForEach(today) { c in
-                Button { path.append(c.id) } label: { TodayCard(check: c) }.buttonStyle(.plain)
+        } else if model.loaded && model.checks.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                WrapLabel("Welcome")
+                Text("Share a video to check it.").font(.archivo(24)).foregroundStyle(Wrap.white)
+                Text("In TikTok, Instagram, YouTube or X, tap Share, then Limbo. Or paste a link below.")
+                    .font(.geist(15)).foregroundStyle(Wrap.body).lineSpacing(2)
             }
+            .wrapCard(20)
         }
-        if !earlier.isEmpty {
-            MonoLabel("Earlier").padding(.horizontal, 8)
-            VStack(spacing: 0) {
-                ForEach(Array(earlier.enumerated()), id: \.element.id) { i, c in
-                    Button { path.append(c.id) } label: { EarlierRow(check: c) }.buttonStyle(.plain)
-                    if i < earlier.count - 1 { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
-                }
-            }
-            .background(Color(red: 20 / 255, green: 20 / 255, blue: 24 / 255).opacity(0.92))
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.08), lineWidth: 1))
+        ForEach(model.checks.filter(\.running)) { c in
+            Button { path.append(c.id) } label: { LiveRow(check: c) }.buttonStyle(.plain)
+        }
+        ForEach(model.checks.filter { !$0.running }) { c in
+            Button { path.append(c.id) } label: { DoneRow(check: c) }.buttonStyle(.plain)
         }
     }
 
-    private var bottomBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Ink.dim)
-                TextField("", text: $query, prompt: Text("Search checks, creators").foregroundColor(Ink.dim))
+    private var pasteBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let startError {
+                Text(startError).font(.geist(13)).foregroundStyle(Color(hex: 0xFFAAA5)).padding(.horizontal, 8)
+            }
+            HStack(spacing: 8) {
+                TextField("", text: $link, prompt: Text("Paste a link to check").foregroundColor(Wrap.label))
                     .font(.geist(15))
-                    .foregroundStyle(Ink.text)
+                    .foregroundStyle(Wrap.white)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($linkFocused)
+                    .submitLabel(.go)
+                    .onSubmit { Task { await start() } }
+                    .onTapGesture {
+                        if link.isEmpty, UIPasteboard.general.hasURLs, let s = UIPasteboard.general.url?.absoluteString { link = s }
+                    }
+                Button { Task { await start() } } label: {
+                    Text(starting ? "Starting" : "Check")
+                        .font(.geist(14, .semibold))
+                        .foregroundStyle(Wrap.ink)
+                        .padding(.horizontal, 16)
+                        .frame(height: 34)
+                        .background(Wrap.white.opacity(link.isEmpty ? 0.5 : 1), in: Capsule())
+                }
+                .disabled(link.isEmpty || starting)
             }
-            .padding(.horizontal, 18)
-            .frame(height: 52)
-            .glass(26)
-            Button { adding = true } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(Ink.text)
-                    .frame(width: 52, height: 52)
-                    .glass(26)
-            }
-            .accessibilityLabel("Check something new")
+            .padding(.leading, 18)
+            .padding(.trailing, 6)
+            .frame(height: 46)
+            .background(Wrap.toggle, in: Capsule())
         }
         .padding(.horizontal, 14)
+        .padding(.top, 20)
         .padding(.bottom, 8)
+        .background {
+            LinearGradient(stops: [.init(color: Wrap.ink.opacity(0), location: 0), .init(color: Wrap.ink.opacity(0.95), location: 0.5)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func start() async {
+        let url = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty, !starting else { return }
+        starting = true
+        startError = nil
+        do {
+            let out = try await LimboAPI.post("/api/check", ["url": url, "via": "app", "pipeline": "0.7"])
+            link = ""
+            linkFocused = false
+            await reload()
+            path.append(out["id"].string)
+        } catch {
+            startError = error.localizedDescription
+        }
+        starting = false
     }
 }
 
-/// A check that's still running, with the three-stage track.
-struct LiveCard: View {
+/// A row's own glow: its background image, else the ink glow.
+struct RowGlow: View {
+    let look: CheckLook
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            InkGlow()
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
+        }
+        .task(id: look.background) {
+            guard let name = look.background, image == nil else { return }
+            let im = await ImageCache.shared.image(look.checkID, name)
+            withAnimation(.easeInOut(duration: 1.2)) { image = im }
+        }
+    }
+}
+
+/// A check that's still running: pulse, stage, timer, claim, bar, step.
+struct LiveRow: View {
     let check: CheckSummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Stamp(checkID: check.id, frame: check.frame, platform: check.platform, creator: check.creator, width: 40)
-                VStack(alignment: .leading, spacing: 4) {
-                    MonoLabel(check.status == "queued" ? "Waiting" : "Checking")
-                    Text(check.claim)
-                        .font(.geist(16, .semibold))
-                        .foregroundStyle(Ink.text)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                PulseDot(color: check.look.accent)
+                Text(check.status == "queued" ? "WAITING" : "CHECKING · \(CheckStage.name(check.stage).uppercased())")
+                    .font(.mono(11, .medium)).tracking(1.1).foregroundStyle(Wrap.white)
+                Spacer()
+                TimelineView(.periodic(from: .now, by: 1)) { t in
+                    let s = max(0, Int(t.date.timeIntervalSince(check.created ?? t.date)))
+                    Text(String(format: "%d:%02d", s / 60, s % 60)).font(.mono(12)).monospacedDigit().foregroundStyle(Wrap.meta)
                 }
-                Spacer(minLength: 0)
             }
-            PulsingTrack(stage: check.stage)
+            Text(check.claim).font(.geist(14, .medium)).foregroundStyle(Wrap.white).lineLimit(2).multilineTextAlignment(.leading)
+            WrapTrack(stage: check.stage, color: check.look.accent)
             if !check.step.isEmpty {
-                Text(check.step)
-                    .font(.geist(13))
-                    .foregroundStyle(Ink.muted)
-                    .lineLimit(2)
+                Text(check.step).font(.geist(13)).foregroundStyle(Wrap.meta).lineLimit(1)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glass(24)
-    }
-}
-
-/// The stage track with the current segment breathing, so it never suggests a total it doesn't know.
-struct PulsingTrack: View {
-    let stage: Int
-
-    var body: some View {
-        TimelineView(.animation) { t in
-            let phase = (sin(t.date.timeIntervalSinceReferenceDate * 2.4) + 1) / 2
-            StageTrack(stage: stage, labels: true, pulse: phase)
-        }
-    }
-}
-
-struct TodayCard: View {
-    let check: CheckSummary
-
-    var body: some View {
-        VStack(spacing: 0) {
-            LinearGradient(colors: [Ink.lilacSoft, Ink.sky], startPoint: .leading, endPoint: .trailing)
-                .frame(height: 4)
-                .opacity(check.status == "error" ? 0.25 : 1)
-            HStack(alignment: .top, spacing: 12) {
-                Stamp(checkID: check.id, frame: check.frame, platform: check.platform, creator: check.creator, width: 46)
-                VStack(alignment: .leading, spacing: 5) {
-                    MonoLabel("\(Platform.name(check.platform)) · \(When.time(check.created))")
-                    Text(check.claim)
-                        .font(.geist(16, .semibold))
-                        .foregroundStyle(Ink.text)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(3)
-                    if !check.result.isEmpty {
-                        Text(check.result)
-                            .font(.geist(13))
-                            .foregroundStyle(Ink.muted)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
+        .background {
+            ZStack {
+                RowGlow(look: check.look)
+                Wrap.ink.opacity(0.62)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 16)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glass(24)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(check.look.accent.opacity(0.7), lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
 }
 
-struct EarlierRow: View {
+/// A finished check: who and where, the claim in one line, the answer in the check's accent, the part tally.
+struct DoneRow: View {
     let check: CheckSummary
 
+    private var tally: String {
+        guard !check.parts.isEmpty else { return "" }
+        var counts: [String: Int] = [:]
+        var order: [String] = []
+        for r in check.parts {
+            let w = Wrap.result(r).0
+            if counts[w] == nil { order.append(w) }
+            counts[w, default: 0] += 1
+        }
+        let n = check.parts.count
+        return "\(n) \(n == 1 ? "PART" : "PARTS") · " + order.map { "\(counts[$0]!) \($0)".uppercased() }.joined(separator: ", ")
+    }
+
+    private var answer: (String, Bool) {
+        if check.failed { return ("Didn't finish", false) }
+        if check.noClaim { return ("Nothing to check", false) }
+        return check.result.isEmpty ? ("No answer", false) : (check.result, true)
+    }
+
     var body: some View {
-        HStack(spacing: 12) {
-            Stamp(checkID: check.id, frame: check.frame, platform: check.platform, creator: check.creator, width: 36, shadow: false)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("\(When.short(check.created).uppercased()) · \(check.creator.isEmpty ? Platform.name(check.platform) : check.creator)")
-                    .font(.mono(11))
-                    .foregroundStyle(Ink.muted)
-                    .lineLimit(1)
-                Text(check.claim)
-                    .font(.geist(14.5, .medium))
-                    .foregroundStyle(Ink.text)
-                    .multilineTextAlignment(.leading)
+        HStack(alignment: .top, spacing: 12) {
+            CoverThumb(checkID: check.id, name: check.thumb, width: 22, height: 28, radius: 4)
+            VStack(alignment: .leading, spacing: 5) {
+                Text([handle(check.creator), Platform.name(check.platform)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.geist(12.5)).foregroundStyle(Wrap.meta).lineLimit(1)
+                Text(check.claim).font(.geist(13.5)).foregroundStyle(Wrap.quote).lineLimit(1)
+                let (text, real) = answer
+                Text(text)
+                    .font(real ? .archivo(18) : .geist(15, .medium))
+                    .foregroundStyle(real ? check.look.accent : Wrap.label)
                     .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if !tally.isEmpty {
+                    Text(tally).font(.mono(10.5, .medium)).tracking(0.8).foregroundStyle(Wrap.label).lineLimit(1)
+                }
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
-    }
-}
-
-/// Paste a link to start a check (sharing from TikTok comes in the next build).
-struct NewCheckSheet: View {
-    var opened: (String) -> Void
-    @EnvironmentObject private var session: Session
-    @State private var link = ""
-    @State private var busy = false
-    @State private var error: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Check something")
-                .font(.geist(22, .semibold))
-                .foregroundStyle(Ink.text)
-            Text("Paste a TikTok, Instagram or YouTube link.")
-                .font(.geist(15))
-                .foregroundStyle(Ink.muted)
-            HStack(spacing: 8) {
-                TextField("", text: $link, prompt: Text("Paste a link").foregroundColor(Ink.muted))
-                    .font(.geist(15))
-                    .foregroundStyle(Ink.text)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("Paste") { link = UIPasteboard.general.string ?? link }
-                    .font(.geist(14, .medium))
-                    .foregroundStyle(Ink.text)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                RowGlow(look: check.look)
+                LinearGradient(stops: [.init(color: Wrap.ink.opacity(0.88), location: 0),
+                                       .init(color: Wrap.ink.opacity(0.66), location: 0.6),
+                                       .init(color: Wrap.ink.opacity(0.25), location: 1)],
+                               startPoint: .leading, endPoint: .trailing)
             }
-            .padding(.horizontal, 16)
-            .frame(height: 52)
-            .glass(16)
-            if let left = session.checksLeft {
-                Text(left == 0 ? "No checks left today." : "\(left) \(left == 1 ? "check" : "checks") left today, shared by everyone testing.")
-                    .font(.geist(13))
-                    .foregroundStyle(left <= 3 ? Ink.amber : Ink.muted)
-            }
-            if let error {
-                Text(error).font(.geist(14)).foregroundStyle(Ink.rose)
-            }
-            Spacer()
-            Button {
-                Task { await start() }
-            } label: {
-                Text(busy ? "Starting" : "Check it")
-                    .font(.geist(17, .semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 54)
-                    .background(link.isEmpty || busy ? Ink.gray : Ink.text)
-                    .foregroundStyle(link.isEmpty || busy ? Ink.muted : Ink.page)
-                    .clipShape(Capsule())
-            }
-            .disabled(link.isEmpty || busy)
         }
-        .padding(22)
-        .presentationDetents([.medium])
-        .presentationBackground(Ink.card)
-    }
-
-    private func start() async {
-        busy = true
-        error = nil
-        do {
-            let out = try await LimboAPI.post("/api/check", ["url": link, "via": "app", "pipeline": "0.7"])
-            await session.refresh()
-            opened(out["id"].string)
-        } catch {
-            self.error = error.localizedDescription
-        }
-        busy = false
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.07), lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
 }
