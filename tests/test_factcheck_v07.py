@@ -388,6 +388,7 @@ d = cl.post("/api/check", json={"url": "https://www.tiktok.com/@old/video/5", "p
 expect(not d.get("duplicate") and db.get_check(d["id"])["data"]["pipeline"] == "0.7", "asking for 0.7 runs it on an already-checked video")
 d = cl.post(f"/api/check/{old}/retry", json={"pipeline": "0.7"}).get_json()
 expect(db.get_check(d["id"])["data"]["pipeline"] == "0.7", "Run again with 0.7")
+db.update_check(d["id"], status="done")  # a retry while the last one still runs would just reopen it
 d = cl.post(f"/api/check/{old}/retry", json={}).get_json()
 expect(not (db.get_check(d["id"])["data"] or {}).get("pipeline"), "a plain retry keeps the old research")
 expect(cl.post(f"/api/check/{cid}/claims/{claim['id']}/trace").status_code == 409, "re-tracing one claim is refused on 0.7 checks")

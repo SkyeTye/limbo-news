@@ -119,6 +119,7 @@ def run_check(check_id):
     warnings = []
 
     def step(s):
+        budget.stop_if_cancelled(check_id)
         db.update_check(check_id, step=s)
 
     def early(**kw):
@@ -274,6 +275,7 @@ def run_check_07(check_id):
     claim_id = None
 
     def step(s):
+        budget.stop_if_cancelled(check_id)
         db.update_check(check_id, step=s)
 
     def early(**kw):
@@ -289,6 +291,7 @@ def run_check_07(check_id):
             db.merge_claim_data(claim_id, stage=name)
 
     try:
+        budget.stop_if_cancelled(check_id)  # cancelled while it waited in line
         db.update_check(check_id, status="running", step="Starting", error="")
         models = _models_07()
         db.merge_check_data(check_id, version=config.VERSION_07, pipeline="0.7", models=models)
@@ -448,6 +451,12 @@ def run_check_07(check_id):
 
 def _stop_07(check_id, claim_id, warnings, reason):
     """A 0.7 check that stops partway keeps what it found. With a claim it's partial, without one it's an error."""
+    if reason == budget.CANCELLED:  # the person stopped it: it leaves the list, nothing more to show
+        if claim_id:
+            db.update_claim(claim_id, status="stopped")
+            db.merge_claim_data(claim_id, stage="stopped", stopped=reason)
+        db.update_check(check_id, status="error", step="", error=reason)
+        return
     if claim_id:
         warnings = warnings + [f"Stopped early: {reason}"]
         claim = db.get_claim(claim_id) or {}

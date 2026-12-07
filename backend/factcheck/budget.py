@@ -145,8 +145,29 @@ def near_cap(check_id, share=0.85):
     return bool(cap) and spent(check_id) >= cap * share
 
 
+# ---------- cancelling a check ----------
+# The person can stop a check. Every paid call (and every step) checks this, so it stops at the next one.
+_cancelled = set()
+CANCELLED = "Cancelled."
+
+
+def cancel(check_id):
+    _cancelled.add(check_id)
+
+
+def cancelled(check_id):
+    return check_id in _cancelled
+
+
+def stop_if_cancelled(check_id):
+    if check_id in _cancelled:
+        raise BudgetError(CANCELLED)
+
+
 def _ensure_cap():
     sc = _scope.get()
+    if sc and sc[0]:
+        stop_if_cancelled(sc[0])
     cap = _caps.get(sc[0]) if sc and sc[0] else None
     if cap and spent(sc[0]) >= cap:
         raise BudgetError(f"This check reached its ${cap:.2f} cost cap, so it stopped early. "

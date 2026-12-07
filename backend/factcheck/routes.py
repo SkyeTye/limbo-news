@@ -193,6 +193,9 @@ def create():
     force = bool(body.get("force"))
     want = "0.7" if str(body.get("pipeline") or "") == "0.7" else ""
     existing = db.find_check_by_url(url)
+    if existing and existing["status"] in ("queued", "running"):  # never two runs of the same post at once
+        return jsonify({"ok": True, "id": existing["id"], "duplicate": True, "open_url": f"{origin}/check/{existing['id']}",
+                        "message": "Already checking this one. Opening it."})
     same_pipeline = not want or (existing and (existing.get("data") or {}).get("pipeline") == want)
     if existing and not force and existing["status"] != "error" and same_pipeline:
         return jsonify({"ok": True, "id": existing["id"], "duplicate": True, "open_url": f"{origin}/check/{existing['id']}",
@@ -263,6 +266,25 @@ def archive(cid):
     archived = (request.get_json(silent=True) or {}).get("archived", True)
     db.set_archived(cid, bool(archived))
     return jsonify({"ok": True, "archived": bool(archived)})
+
+
+@bp.route("/api/check/<cid>/cancel", methods=["POST"])
+def cancel(cid):
+    """Stop a running check. It stops at its next step or paid call, and leaves the list."""
+    _require()
+    check = db.get_check(cid)
+    if not check:
+        abort(404)
+    if check["status"] not in ("queued", "running"):
+        return jsonify({"ok": True, "already": check["status"]})
+    budget.cancel(cid)
+    db.merge_check_data(cid, cancelled=True)
+    db.set_archived(cid, True)
+    if check["status"] == "queued":
+        db.update_check(cid, status="error", step="", error=budget.CANCELLED)
+    else:
+        db.update_check(cid, step="Stopping")
+    return jsonify({"ok": True})
 
 
 @bp.route("/api/check/<cid>", methods=["DELETE"])
@@ -352,11 +374,20 @@ def retry(cid):
         abort(404)
     if check["status"] in ("queued", "running"):
         return jsonify({"error": "Already running."}), 409
+    # A second tap (or a slow network) must not start a second run: hand back the run already going.
+    again = (check.get("data") or {}).get("retried_as")
+    newer = db.get_check(again) if again else None
+    if not (newer and newer["status"] in ("queued", "running")):
+        latest = db.find_check_by_url(check["clean_url"])
+        newer = latest if latest and latest["id"] != cid and latest["status"] in ("queued", "running") else None
+    if newer:
+        return jsonify({"ok": True, "id": newer["id"], "replaces": cid, "duplicate": True})
     body = request.get_json(silent=True) or {}
     want = str(body.get("pipeline") or (check.get("data") or {}).get("pipeline") or "")
     new_id = db.create_check(check["url"], check["clean_url"], check["platform"], via=check.get("via", "app"))
     if want == "0.7":  # "Run again with 0.7": test the new research on a video already checked
         db.merge_check_data(new_id, pipeline="0.7")
+    db.merge_check_data(cid, retried_as=new_id)
     pipeline.submit(("check", new_id))
     db.set_archived(cid, True)  # the new check replaces this one in the list; it stays in the archive
     return jsonify({"ok": True, "id": new_id, "replaces": cid})
