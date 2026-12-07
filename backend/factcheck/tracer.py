@@ -251,6 +251,22 @@ def coerce_args(fn, name, inp):
 
 
 class Trace:
+    PHASE = "who"  # which part of the phone's live view the pages it opens belong to
+
+    def _note_reading(self, url):
+        """Tell the phone which page we're opening now, so the live view fills as the research happens
+        instead of in one burst when the chain is confirmed. Never gets in the research's way."""
+        try:
+            from urllib.parse import urlparse
+            site = urlparse(url).netloc.lower()
+            site = site[4:] if site.startswith("www.") else site
+            data = (db.get_check(self.check["id"]) or {}).get("data") or {}
+            seen = [x for x in data.get("looking") or [] if x.get("url") != url][-29:]
+            seen.append({"site": site, "url": url, "phase": self.PHASE})
+            db.merge_check_data(self.check["id"], looking=seen)
+        except Exception:
+            pass
+
     def __init__(self, check, claim, packet_summary, hop_limit, read_limit, model, attempt=1):
         self.check, self.claim = check, claim
         self.summary = packet_summary
@@ -393,6 +409,8 @@ class Trace:
         return True
 
     def t_read_source(self, url, offset=0):
+        if not offset:
+            self._note_reading(url)
         key = db.normalize_url(url)
         existing = db.get_source_by_url(url)
         if offset and existing and existing.get("full_text"):

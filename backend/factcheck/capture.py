@@ -554,6 +554,14 @@ def make_background(image_bytes, frames_dir, on_update, cover=False):
         jpeg, stops = background.build(image_bytes)
         with open(os.path.join(frames_dir, "background.jpg"), "wb") as f:
             f.write(jpeg)
+        try:  # the moving ripple's field; the still background works without it
+            png, live = background.build_live(image_bytes)
+            with open(os.path.join(frames_dir, "field.png"), "wb") as f:
+                f.write(png)
+            fields["field"] = "field.png"
+            fields["ripple"] = live
+        except Exception:
+            pass
         on_update(background="background.jpg", palette=stops, **fields)
         return True
     except Exception:

@@ -546,6 +546,7 @@ GATHER_NAMES = {t["name"] for t in GATHER_TOOLS}
 
 
 class Gather(Trace):
+    PHASE = "true"
     def __init__(self, check, claim, R, save):
         super().__init__(check, claim, "", 0, config.GATHER_READS, config.GATHER_MODEL, attempt=1)
         self.R, self.save = R, save
@@ -1041,6 +1042,7 @@ WRITE_SYSTEM = """You write one small part of a fact-check finding from research
   Never address a person ("Ask the mayor...", "Will you...", "Did you..."), never ask for private information, and never ask what someone thinks or plans. Ask about facts that are written down somewhere.
   Good: "Did the city council vote to end the Flock contract?" Bad: "Ask your council member whether they plan to renew the contract."
 - topic: the one topic this check is about, from the list.
+- title: what the check is about, 3 to 6 words, so someone scrolling a list remembers it at a glance. Name the specific subject, not the verdict. Good: "Senate vote on Venezuela strikes", "LA rent-control billboard", "Flock license plate cameras". Bad: "A claim about a vote", "Partly true"
 - started: one line, 12 words or fewer, telling a viewer where this came from. Only what matters: is it the creator's own reporting, experience or recording, or repeated from someone else (name them), and did it change on the way. No dates, no method, no hedging.
   Good: "Her own investigative reporting." "Repeated from a Fox News segment, with the number rounded up." "From a 2019 city audit, quoted accurately." Bad: "We traced the claim through several sources and found that it likely originated..."
   If we couldn't find where it started, say "We couldn't find where this started." 
@@ -1053,8 +1055,9 @@ WRITE_SCHEMA = {
                         "required": ["gap", "practical"]},
         "topic": {"type": "string", "enum": TOPICS},
         "started": {"type": "string"},
+        "title": {"type": "string"},
     },
-    "required": ["keep_asking", "topic", "started"],
+    "required": ["keep_asking", "topic", "started", "title"],
 }
 
 
@@ -1123,6 +1126,7 @@ def assemble(claim, R, origin, trace_result, written):
         "what_would_settle_it": settle_docs,
         "keep_asking": [q for q in (no_dash((ka.get("gap") or "").strip()), no_dash((ka.get("practical") or "").strip())) if q],
         "started": no_dash((written.get("started") or "").strip()) if words(written.get("started") or "") <= 16 else "",
+        "title": no_dash((written.get("title") or "").strip().rstrip(".")) if words(written.get("title") or "") <= 8 else "",
         "topic": written.get("topic") if written.get("topic") in TOPICS else guess_topic(claim.get("claim", "")),
     }
 

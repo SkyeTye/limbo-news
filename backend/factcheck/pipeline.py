@@ -122,7 +122,7 @@ def run_check(check_id):
         db.update_check(check_id, step=s)
 
     def early(**kw):
-        look = {k: kw.pop(k) for k in ("cover", "background", "palette") if kw.get(k)}
+        look = {k: kw.pop(k) for k in ("cover", "background", "palette", "field", "ripple") if kw.get(k)}
         if look:  # the cover and the check's glow live in data, beside the frames
             db.merge_check_data(check_id, **look)
         fields = {k: v for k, v in kw.items() if v not in (None, "")}
@@ -277,7 +277,7 @@ def run_check_07(check_id):
         db.update_check(check_id, step=s)
 
     def early(**kw):
-        look = {k: kw.pop(k) for k in ("cover", "background", "palette") if kw.get(k)}
+        look = {k: kw.pop(k) for k in ("cover", "background", "palette", "field", "ripple") if kw.get(k)}
         if look:  # the cover and the check's glow live in data, beside the frames
             db.merge_check_data(check_id, **look)
         fields = {k: v for k, v in kw.items() if v not in (None, "")}

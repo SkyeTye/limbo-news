@@ -140,11 +140,15 @@ def _field(img):
     return np.clip((L - lo) / max(hi - lo, 1e-3), 0, 1)
 
 
-def _ripple(t, cov, rings=2.6, phase=0.0):
+def _hill(t, cov):
     th = np.quantile(t, 1 - cov)
     m = _smooth(th - .06, th + .06, t)
     h = _blur(m, .16 * SMALL)
-    u = np.clip(h / max(np.quantile(h, .998), 1e-3), 0, 1)
+    return np.clip(h / max(np.quantile(h, .998), 1e-3), 0, 1)
+
+
+def _ripple(t, cov, rings=2.6, phase=0.0):
+    u = _hill(t, cov)
     band = (.5 - .5 * np.cos(2 * math.pi * rings * u + phase)) ** 1.3
     return band * (.25 + .75 * u) * _smooth(0, .3, u)
 
@@ -185,3 +189,37 @@ def build(image_bytes, cov=.26, ceiling=.76, calm=.6, budget=.07, grain=.045, se
     buf = io.BytesIO()
     Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8)).save(buf, "JPEG", quality=82, optimize=True)
     return buf.getvalue(), [c for _, c in stops]
+
+
+def build_live(image_bytes, cov=.26, ceiling=.76, calm=.6, budget=.07, grain=.045, seed=7):
+    """What the app needs to draw the moving ripple itself (Round 3): the shape field the rings follow,
+    as a small grayscale PNG, and the settings the still background used. The phone turns the rings."""
+    img = Image.open(io.BytesIO(image_bytes))
+    img.load()
+    stops = palette(img)
+    lut = _lut(stops)
+    n = len(lut) - 1
+    base = lut[0]
+    luma = lambda c: c @ np.array([.2126, .7152, .0722])
+    t = _field(img)
+    y = np.linspace(0, 1, t.shape[0])[:, None]
+    e = .92
+    for _ in range(24):  # the same guard as build(), on the small field
+        T = _ripple(t, cov) * (1 - calm * _smooth(.12, .3, y) * _smooth(.78, .6, y))
+        rgb = base + (lut[(np.clip(T * ceiling, 0, 1) * n).astype(int)] - base) * e
+        zone = rgb[int(len(y) * .18):int(len(y) * .78)]
+        if luma(zone).mean() - luma(base) <= budget:
+            break
+        if cov > .1:
+            cov *= .87
+        elif e > .72:
+            e *= .94
+        elif calm < .95:
+            calm = min(.95, calm + .1)
+        else:
+            break
+    u = _hill(t, cov)
+    buf = io.BytesIO()
+    Image.fromarray((u * 255).astype(np.uint8), "L").save(buf, "PNG", optimize=True)
+    return buf.getvalue(), {"stops": [[p, c] for p, c in stops], "exposure": round(e, 3), "calm": round(calm, 3),
+                            "ceiling": ceiling, "rings": 2.6, "grain": grain}

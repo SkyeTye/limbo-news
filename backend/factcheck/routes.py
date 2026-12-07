@@ -215,7 +215,7 @@ def _ensure_background(check):
     """Checks from before backgrounds existed get one the first time they're seen, from the cover or a frame.
     Returns True when it made one."""
     data = check.get("data") or {}
-    if data.get("background") or check.get("status") in ("queued", "running") or data.get("no_background"):
+    if (data.get("background") and data.get("field")) or check.get("status") in ("queued", "running") or data.get("no_background"):
         return False
     d = pipeline.frames_dir(check["id"])
     names = [data.get("cover")] if data.get("cover") else []
@@ -358,7 +358,8 @@ def retry(cid):
     if want == "0.7":  # "Run again with 0.7": test the new research on a video already checked
         db.merge_check_data(new_id, pipeline="0.7")
     pipeline.submit(("check", new_id))
-    return jsonify({"ok": True, "id": new_id})
+    db.set_archived(cid, True)  # the new check replaces this one in the list; it stays in the archive
+    return jsonify({"ok": True, "id": new_id, "replaces": cid})
 
 
 @bp.route("/api/check/<cid>/claims/<claim_id>/trace", methods=["POST"])
@@ -460,7 +461,7 @@ def steps(cid):
 @bp.route("/api/check/<cid>/frames/<name>")
 def frame(cid, name):
     _require()
-    if "/" in name or ".." in name or not name.endswith(".jpg"):
+    if "/" in name or ".." in name or not name.endswith((".jpg", ".png")):
         abort(404)
     return send_from_directory(pipeline.frames_dir(cid), name, max_age=86400)
 
