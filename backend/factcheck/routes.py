@@ -13,13 +13,14 @@ Security (basic, as decided 2026-10-30):
 import hashlib
 import hmac
 import os
+import re
 import time
 from collections import defaultdict, deque
 from datetime import timedelta
 
 from flask import Blueprint, abort, g, jsonify, make_response, request, send_file, send_from_directory, session
 
-from . import budget, capture, config, db, pipeline, research, share, steplog
+from . import budget, capture, config, db, followup, pipeline, research, share, steplog
 
 bp = Blueprint("factcheck", __name__)
 _fails = defaultdict(deque)
@@ -345,6 +346,69 @@ def _shared(token):
     if not check or not share.finding_of(check):
         abort(404)
     return check
+
+
+# ---------- after a check: search its pages, ask follow-ups (SOP 0.7.8) ----------
+
+def _done_check(cid):
+    check = _check_with_claims(cid)
+    if not check:
+        abort(404)
+    if check["status"] in ("queued", "running"):
+        abort(409)
+    return check
+
+
+@bp.route("/api/check/<cid>/search")
+def search_check(cid):
+    """Every sentence in the pages this check read that matches the words, forgiving endings and small typos."""
+    _require()
+    check = _done_check(cid)
+    q = (request.args.get("q") or "").strip()[:200]
+    return jsonify(followup.search(check, q))
+
+
+@bp.route("/api/check/<cid>/followups")
+def list_followups(cid):
+    _require()
+    if not db.get_check(cid):
+        abort(404)
+    return jsonify({"followups": db.followups_for(cid)})
+
+
+@bp.route("/api/check/<cid>/followups", methods=["POST"])
+def ask_followup(cid):
+    """Answer a question from the check's own material (a few seconds). Research waits for a tap."""
+    _require()
+    check = _done_check(cid)
+    q = re.sub(r"\s+", " ", ((request.get_json(silent=True) or {}).get("question") or "")).strip()[:300]
+    if len(q) < 3:
+        return jsonify({"error": "Ask a question."}), 400
+    old = db.followups_for(cid)
+    same = next((f for f in old if f["question"].lower() == q.lower() and f["status"] != "error"), None)
+    if same:
+        return jsonify(same)
+    if len(old) >= followup.MAX_QUESTIONS:
+        return jsonify({"error": "This check has all the follow-ups it can take."}), 429
+    fid = db.add_followup(cid, q)
+    return jsonify(followup.answer(check, fid, q))
+
+
+@bp.route("/api/check/<cid>/followups/<fid>/research", methods=["POST"])
+def research_followup(cid, fid):
+    """Look into it: a short research round for a question the check didn't answer. Poll the follow-ups for the result."""
+    _require()
+    _done_check(cid)
+    fu = db.get_followup(fid)
+    if not fu or fu["check_id"] != cid:
+        abort(404)
+    if fu["status"] == "researching":
+        return jsonify(fu)
+    rounds = sum(1 for f in db.followups_for(cid) if f["status"] in ("researching", "done"))
+    if rounds >= followup.MAX_RESEARCH:
+        return jsonify({"error": "This check has used all its research rounds."}), 429
+    followup.start_research(cid, fid)
+    return jsonify(db.get_followup(fid))
 
 
 @bp.route("/s/<token>")

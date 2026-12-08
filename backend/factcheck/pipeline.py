@@ -48,6 +48,11 @@ def start_worker():
         for cl in db.claims_for(c["id"]):
             if cl["status"] in ("queued", "tracing"):
                 db.update_claim(cl["id"], status="failed", bottom_line="Interrupted by a server restart.")
+    try:
+        from . import followup
+        followup.interrupted()
+    except Exception as e:
+        print("[followup] restart cleanup failed:", e)
     threading.Thread(target=_worker, daemon=True, name="factcheck-worker").start()
     threading.Thread(target=_archiver, daemon=True, name="factcheck-archiver").start()
 

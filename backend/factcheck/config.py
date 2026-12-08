@@ -60,6 +60,11 @@ STRONG_EFFORT = os.environ.get("FACTCHECK_STRONG_EFFORT", "high")              #
 GATHER_READS = int(_num("FACTCHECK_GATHER_READS", 12))
 GATHER_SEARCHES = int(_num("FACTCHECK_GATHER_SEARCHES", 18))
 CHECK_CAP_USD = _num("FACTCHECK_CHECK_CAP_USD", 1.00)  # one 0.7 check stops its paid steps past this
+# Follow-ups on a finished check (SOP 0.7.8): answered from the check; "Look into it" runs a short research round.
+FOLLOWUP_MODEL = os.environ.get("FACTCHECK_FOLLOWUP_MODEL", "claude-sonnet-5-5")
+FOLLOWUP_READS = int(_num("FACTCHECK_FOLLOWUP_READS", 6))
+FOLLOWUP_SEARCHES = int(_num("FACTCHECK_FOLLOWUP_SEARCHES", 4))
+FOLLOWUP_CAP_USD = _num("FACTCHECK_FOLLOWUP_CAP_USD", 0.40)  # one research round wraps up near this
 
 # Budgets per claim. The central claim gets the full budget, claims 2 and 3 get less.
 MAX_CLAIMS = 1  # v0.6: one central claim per video

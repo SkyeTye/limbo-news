@@ -246,6 +246,23 @@ create table if not exists app_devices (
   last_seen text default '',
   revoked integer default 0
 );
+-- Follow-up questions on a finished check (SOP 0.7.8): answered from the check, researched further only on request.
+create table if not exists followups (
+  id text primary key,
+  check_id text not null,
+  question text not null,
+  status text default 'answering',          -- answering | answered | researching | done | error
+  answered integer default 0,               -- the check (or the research round) answers it
+  answer text default '',
+  cites text default '[]',                  -- [{ref, name, url, source_id, passage, location}]
+  evidence text default '[]',               -- passages the research round recorded (F1..)
+  research_hint text default '',
+  error text default '',
+  progress text default '',
+  created_at text not null,
+  updated_at text not null
+);
+create index if not exists followups_check on followups(check_id);
 -- Share links: a random token stands in for the check's id, so a shared link can't be walked to other checks.
 create table if not exists share_links (
   token text primary key,
@@ -935,3 +952,64 @@ def check_for_share(token):
     with conn() as c:
         r = c.execute("select check_id from share_links where token=?", (token,)).fetchone()
     return r[0] if r else None
+
+
+# ---------- follow-ups ----------
+
+def _followup_row(r):
+    if not r:
+        return None
+    d = dict(r)
+    for k in ("cites", "evidence"):
+        try:
+            d[k] = json.loads(d.get(k) or "[]")
+        except ValueError:
+            d[k] = []
+    d["answered"] = bool(d.get("answered"))
+    return d
+
+
+def add_followup(check_id, question):
+    fid = new_id(12)
+    t = now()
+    with conn() as c:
+        c.execute("insert into followups (id, check_id, question, status, created_at, updated_at) values (?,?,?,?,?,?)",
+                  (fid, check_id, question, "answering", t, t))
+    return fid
+
+
+def update_followup(fid, **fields):
+    for k in ("cites", "evidence"):
+        if k in fields and not isinstance(fields[k], str):
+            fields[k] = json.dumps(fields[k], ensure_ascii=False)
+    if "answered" in fields:
+        fields["answered"] = 1 if fields["answered"] else 0
+    fields["updated_at"] = now()
+    cols = ", ".join(f"{k}=?" for k in fields)
+    with conn() as c:
+        c.execute(f"update followups set {cols} where id=?", (*fields.values(), fid))
+
+
+def get_followup(fid):
+    with conn() as c:
+        return _followup_row(c.execute("select * from followups where id=?", (fid,)).fetchone())
+
+
+def followups_for(check_id):
+    with conn() as c:
+        return [_followup_row(r) for r in c.execute("select * from followups where check_id=? order by created_at", (check_id,)).fetchall()]
+
+
+def read_urls_for(check_id):
+    """Every page the check's agents opened with read_source, in order (from the audit log)."""
+    with conn() as c:
+        rows = c.execute("select input from audit where check_id=? and tool='read_source' order by id", (check_id,)).fetchall()
+    urls = []
+    for r in rows:
+        try:
+            u = (json.loads(r["input"] or "{}") or {}).get("url") or ""
+        except ValueError:
+            u = ""
+        if u and u not in urls:
+            urls.append(u)
+    return urls
