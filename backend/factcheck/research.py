@@ -54,6 +54,7 @@ TYPE_LABEL = {"record_or_filing": "document", "study_or_dataset": "document", "t
 
 HEADLINE_WORDS = 14   # Step 9's headline (it opens with Yes, No or Partly); the rest of "Is it true" (42 words) goes to the part lines
 IS_IT_TRUE_WORDS = 42
+WHAT_WORDS = 8        # Step 7: what a source is, in a few words (SOP 0.7.9)
 # SOP 0.7.2: every word the reader sees is written for a beginner.
 BEGINNER = """
 - Write for a beginner who has never heard of the people, places, agencies or terms involved. The first time an organization, law or acronym comes up, use its full name and say in a few words what it is ("the Georgia Bureau of Investigation, the state's investigative police", never just "GBI"). After that, a short name is fine. Say what a term means instead of using it ("searched his license plate", not "ran an LPR query"). Sources use insider words; the reader doesn't. Exact passages are never changed.
@@ -453,6 +454,7 @@ DOCUMENTS ARE THE NORTH STAR
 - Firsthand accounts from individuals (their own post, photo, bill, recording) can be recorded as own_words. Check that it's theirs, when, and where. They show what happened to that person, not how common it is.
 - When a part looks false, also record what is true instead: the person's actual words, the real figure, what actually happened. The answer must not leave a void where the claim was.
 - Record words people wrote, never code. Search syntax, JSON, page markup or a search API's query is not evidence. Open the record it points to and record its text.
+- For every passage, say in what_it_is what the source is, in 3 to 8 plain words ("The MIT study itself", "News story about the MIT study"), so a reader can tell the record from the stories that point to it.
 - In tells and reasons, name who did each thing. Never hide the actor behind passive voice. Write "We didn't see the letter itself", not "the letter itself was not seen". Write "The city says it sent a letter", not "a letter was sent".
 
 LABELS (record_passage)
@@ -498,8 +500,9 @@ GATHER_TOOLS = [t for t in TRACE_TOOLS if t["name"] in ("search_library", "read_
          "source_name": {"type": "string", "description": "Short name of who published it, like 'FCC' or 'Reuters'"},
          "tells": {"type": "string", "description": "One line, 25 words or fewer: what this tells us about the part. Name who did each thing (we, the city, the company); no passive voice that hides who"},
          "maker": {"type": "string", "description": "Who made the record"},
-         "maker_interest": {"type": "string", "description": "What the maker gains from it, or 'none clear'"}},
-         "required": ["source_id", "passage", "part_ids", "label", "doc_id", "source_name", "tells", "maker", "maker_interest"]}},
+         "maker_interest": {"type": "string", "description": "What the maker gains from it, or 'none clear'"},
+         "what_it_is": {"type": "string", "description": "3 to 8 words: what this source is, for a beginner. Like 'The MIT study itself' or 'News story about the MIT study'"}},
+         "required": ["source_id", "passage", "part_ids", "label", "doc_id", "source_name", "tells", "maker", "maker_interest", "what_it_is"]}},
     {"name": "set_document", "description": "Give a planned document its status.",
      "input_schema": {"type": "object", "properties": {
          "doc_id": {"type": "string"},
@@ -608,7 +611,8 @@ class Gather(Trace):
             lines.append(f"- {r.get('title','')}{fc}\n  {r.get('url','')}\n  {r.get('snippet','')[:300]}")
         return ("\n".join(lines) or "No results."), None
 
-    def t_record_passage(self, source_id, passage, part_ids, label, tells="", doc_id="", source_name="", maker="", maker_interest=""):
+    def t_record_passage(self, source_id, passage, part_ids, label, tells="", doc_id="", source_name="", maker="", maker_interest="",
+                         what_it_is=""):
         src = db.get_source(source_id)
         if not src:
             return "REJECTED: unknown source_id. Read the source first.", None
@@ -644,6 +648,8 @@ class Gather(Trace):
         ev.append({"id": eid, "passage_id": pid, "source_id": source_id, "passage": passage.strip(), "part_ids": pids,
                    "label": label, "doc_id": doc_id, "tells": no_dash((tells or "").strip()), "maker": no_dash((maker or "").strip()),
                    "maker_interest": no_dash((maker_interest or "").strip()),
+                   # SOP 0.7.9: a few words on what the source is, so a list of papers stays short. Too long: left out.
+                   "what": no_dash((what_it_is or "").strip().rstrip(".")) if words(what_it_is or "") <= WHAT_WORDS else "",
                    "name": (source_name or src.get("publisher") or tracer._host(src["url"])).strip()[:80],
                    "title": src.get("title") or "", "url": src["url"], "date": (src.get("published_at") or "")[:10]})
         self.save()
@@ -1108,6 +1114,7 @@ def assemble(claim, R, origin, trace_result, written):
         how.append({"ref": e["id"], "from": "documents", "name": e["name"], "title": e["title"], "url": e["url"], "source_id": e["source_id"],
                     "date": e.get("date", ""), "label": e["label"], "passage": e["passage"], "tells": e.get("tells", ""),
                     "maker": e.get("maker", ""), "maker_interest": e.get("maker_interest", ""), "doc_id": e.get("doc_id", ""),
+                    "what": e.get("what", ""),
                     "unconfirmed": bool(d and d.get("unconfirmed"))})
     for h in how:
         h["label_name"] = LABEL_NAME.get(h["label"], "")

@@ -179,7 +179,7 @@ def agent(kw, model, system):
         assert "hooked on their phones" not in user0, "the gatherer never sees the point"
         pdf, news, pf = (sid_of(u) for u in ("https://stanford.example.edu/paper.pdf", "https://news.example.org/stanford-phone-study", "https://www.politifact.com/x"))
         rp = lambda **k: ("record_passage", {"part_ids": ["P1"], "doc_id": "", "source_name": "Stanford University", "tells": "x", "maker": "Stanford researchers", "maker_interest": "none clear", **k})
-        steps = [rp(source_id=pdf, passage="31% met criteria for problematic smartphone use", part_ids=["P2"], label="document", doc_id="D1", tells="The study's figure is 31% problematic use."),
+        steps = [rp(source_id=pdf, passage="31% met criteria for problematic smartphone use", part_ids=["P2"], label="document", doc_id="D1", tells="The study's figure is 31% problematic use.", what_it_is="The Stanford study itself."),
                  rp(source_id=pdf, passage="Problematic use is not a clinical diagnosis of addiction.", label="document", doc_id="D1", tells="It says this is not addiction."),
                  rp(source_id=pdf, passage="Problematic use is a clinical diagnosis of addiction", label="document", doc_id="D1"),
                  ("read_source", {"url": "https://www.politifact.com/x"}),
@@ -312,6 +312,8 @@ expect(f["is_it_true"]["headline"] == "The study is real. It found 31%, not 70% 
 expect(research.is_it_true_words(f) <= 40, f"Is it true is {research.is_it_true_words(f)} words")
 expect([h["ref"] for h in f["how_we_know"]] == ["S1", "S2", "S3", "E1", "E2", "E3"], "How we know lists the chain and every passage")
 expect([h["label"] for h in f["how_we_know"]][:3] == ["reporting", "reporting", "document"], "chain steps get source labels")
+expect(f["how_we_know"][3]["what"] == "The Stanford study itself", "each passage says in a few words what its source is")
+expect(f["how_we_know"][4]["what"] == "", "a passage recorded without it has none")
 expect(len(f["what_would_settle_it"]) == 3 and f["what_would_settle_it"][1]["status_name"] == "Out of reach", "What would settle it shows each document")
 expect("what_you_can_do" not in f and calls["by"]["record_writing"] == 1, "no 'What you can do' (SOP 0.7.2); the writer only writes Keep asking")
 expect(research.unexplained_acronyms("The GBI says 60 searches. The FBI wasn't involved.") == ["GBI", "FBI"]
