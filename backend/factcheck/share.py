@@ -6,7 +6,6 @@ number of sources. No thumbnail: the background is the check's own glow.
 
 card(check) -> PNG bytes. page(check, token, origin) -> HTML. Only 0.7 checks have a card.
 """
-import html
 import io
 import os
 
@@ -180,49 +179,112 @@ def card(check):
     return out.getvalue()
 
 
-def page(check, token, origin):
-    """The public page a shared link opens: the card, the parts and the sources. Plain HTML, no scripts."""
-    got = finding_of(check)
-    claim, f = got
+LABEL_NAME = {"document": "A document", "own_words": "In their own words", "reporting": "Reporting", "claim": "A claim"}
+RESULT = {"documented": ("Confirmed", "#a6f0b4"), "contradicted": ("Not true", "#ffaaa5"),
+          "reported_only": ("Only reported", "#bcd6ff"), "unsettled": ("Not settled", "#ffd59a"),
+          "nothing_found": ("Nothing found", "#b5b1c6")}
+DOC_STATUS = {"found": ("Found", "#a6f0b4"), "out_of_reach": ("Out of reach", "#ffd59a"),
+              "doesnt_exist": ("Doesn't exist", "#b5b1c6"), "not_found": ("Not found", "#b5b1c6")}
+SOURCE_COLOR = {"document": "#c9c2ff", "own_words": "#a6f0b4", "reporting": "#bcd6ff"}
+_env = None
+
+
+def verdict_color(check):
+    """The verdict's color, as in the app (CheckLook.verdict): the background's most colorful hue in
+    the body of its gradient, made bright and close to white."""
+    import colorsys
+    data = check.get("data") or {}
+    stops = [s for s in ((data.get("ripple") or {}).get("stops") or []) if isinstance(s, list) and len(s) == 2]
+    hexes = [h for p, h in stops if .25 <= (p or 0) <= .85] or [s[1] for s in data.get("palette") or [] if len(s) == 2]
+    best = None
+    for h in hexes:
+        h = (h or "").lstrip("#")
+        if len(h) != 6:
+            continue
+        r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+        hue, sat, val = colorsys.rgb_to_hsv(r, g, b)
+        if sat * val > (best[1] if best else .08):
+            best = (hue, sat * val)
+    if not best:
+        return "#f0e2ff"
+    return "#%02x%02x%02x" % tuple(round(c * 255) for c in colorsys.hsv_to_rgb(best[0], .30, 1.0))
+
+
+def _year(d):
+    d = (d or "").strip()
+    return d[:4] if d[:4].isdigit() else d
+
+
+def _day(iso):
+    """'2026-10-20' -> 'Oct 20, 2026'."""
+    import datetime
+    try:
+        d = datetime.date.fromisoformat((iso or "")[:10])
+    except ValueError:
+        return ""
+    return f"{d:%b} {d.day}, {d.year}"
+
+
+def _looks_like_code(s):
+    s = s or ""
+    return s.count("{") + s.count(";") + s.count("=") > 6
+
+
+def view(check, token, origin):
+    """Everything the public page shows, in plain fields. The page and its script read only this."""
+    claim, f = finding_of(check)
     iit = f["is_it_true"]
-    e = html.escape
-    acc = e(accent(check))
-    img = f"{origin}/s/{token}/card.png"
-    title = e(iit["headline"])
-    parts = "".join(
-        f"<li><b>{e(p.get('question', ''))}</b> <span class=chip>{e(PART_WORD.get(p.get('result'), '').capitalize())}</span>"
-        f"<p>{e(p.get('line', ''))}</p></li>" for p in iit.get("parts") or [])
-    sources = "".join(
-        f"<li><a href=\"{e(s.get('url', ''))}\" rel=\"noopener nofollow\">{e(s.get('name') or s.get('title') or s.get('url', ''))}</a>"
-        + (f" <span class=dim>{e(s.get('date', '')[:4])}</span>" if s.get("date") else "")
-        + (f"<q>{e(s.get('passage', ''))}</q>" if s.get("passage") else "") + "</li>"
-        for s in f.get("how_we_know") or [] if (s.get("url") or "").startswith(("http://", "https://")))
-    who = e(f.get("who_said_it") or "")
-    meta = " · ".join(e(x) for x in (handle(check), platform(check)) if x)
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>{title}</title>
-<meta property="og:title" content="{title}"><meta property="og:description" content="{e(parts_line(iit.get('parts') or []))}">
-<meta property="og:image" content="{e(img)}"><meta property="og:image:width" content="1080"><meta property="og:image:height" content="1920">
-<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{e(img)}">
-<style>
-body{{margin:0;background:#0a090d;color:#dcd8e6;font:16px/1.45 -apple-system,system-ui,sans-serif}}
-main{{max-width:560px;margin:0 auto;padding:28px 20px 60px}}
-.meta{{font:12px ui-monospace,monospace;color:#a5a1b8;letter-spacing:.04em}}
-h1{{color:{acc};font-size:30px;line-height:1.08;margin:10px 0 18px;font-weight:800}}
-.claim{{color:#cfcbd9}} .card{{background:#141218;border:1px solid #ffffff12;border-radius:18px;padding:18px;margin:18px 0}}
-.label{{font:11px ui-monospace,monospace;color:#a5a1b8;letter-spacing:.08em;margin:0 0 10px}}
-ul{{list-style:none;margin:0;padding:0}} li{{padding:12px 0;border-top:1px solid #ffffff12}} li:first-child{{border-top:0;padding-top:0}}
-li p{{margin:6px 0 0;color:#c9c6d6}} .chip{{font-size:12px;background:#ffffff14;border-radius:8px;padding:2px 7px;margin-left:6px}}
-a{{color:#f4f1fa}} q{{display:block;margin-top:6px;padding-left:10px;border-left:2px solid #c9c2ff;color:#c9c6d6}} q:before,q:after{{content:""}}
-.dim{{color:#8d89a0}} img{{width:100%;border-radius:18px;display:block}} footer{{margin-top:28px;color:#8d89a0;font-size:13px}}
-</style></head><body><main>
-<div class=meta>{meta}</div>
-<p class=claim>“{e(claim.get('claim', ''))}”</p>
-<h1>{title}</h1>
-<div class=card><p class=label>IS IT TRUE</p><ul>{parts}</ul></div>
-{f'<div class=card><p class=label>WHERE IT COMES FROM</p><p>{who}</p></div>' if who else ''}
-{f'<div class=card><p class=label>THE SOURCES</p><ul>{sources}</ul></div>' if sources else ''}
-<img src="{e(img)}" alt="Share card: {title}">
-<footer>Checked with Limbo. Every source is linked so you can read it yourself.</footer>
-</main></body></html>"""
+    parts = []
+    for p in iit.get("parts") or []:
+        word, color = RESULT.get(p.get("result"), ("Checked", "#b5b1c6"))
+        parts.append({"id": p.get("part_id", ""), "question": p.get("question", ""), "line": p.get("line", ""),
+                      "word": word, "color": color, "cites": p.get("cites") or []})
+    sources = []
+    for h in f.get("how_we_know") or []:
+        url = h.get("url") or ""
+        if not url.startswith(("http://", "https://")) or _looks_like_code(h.get("passage")):
+            continue
+        kind = h.get("label") or "claim"
+        sources.append({"ref": h.get("ref", ""), "name": h.get("name") or h.get("title") or url, "title": h.get("title", ""),
+                        "url": url, "date": _year(h.get("date")), "kind": kind, "kind_name": LABEL_NAME.get(kind, ""),
+                        "color": SOURCE_COLOR.get(kind, "#b5b1c6"), "passage": h.get("passage", ""), "tells": h.get("tells", ""),
+                        "maker": h.get("maker", ""), "stake": h.get("maker_interest", "") if h.get("maker_interest") not in ("none clear", "") else "",
+                        "trail": h.get("from") == "trace"})
+    settle = []
+    for d in f.get("what_would_settle_it") or []:
+        word, color = DOC_STATUS.get(d.get("status"), ("Looked for", "#b5b1c6"))
+        settle.append({"name": d.get("name", ""), "would_show": d.get("would_show", ""), "reason": d.get("reason", ""),
+                       "holder": d.get("holder", ""), "how_to_get": d.get("how_to_get", ""), "word": word, "color": color,
+                       "status": d.get("status", "")})
+    trail = [s for s in sources if s["trail"]]
+    who = (f.get("who_said_it") or "").strip()
+    started = (f.get("started") or "").strip() or (who.split(". ")[0].rstrip(".") + "." if who else "")
+    posted = _day(check.get("posted_at") or check.get("created_at") or "")
+    return {
+        "token": token, "origin": origin, "url": f"{origin}/s/{token}", "card": f"{origin}/s/{token}/card.png",
+        "background": f"{origin}/s/{token}/bg.jpg" if (check.get("data") or {}).get("background") else "",
+        "handle": handle(check), "platform": platform(check), "posted": posted, "post_url": check.get("url") or "",
+        "claim": (claim.get("claim") or "").strip(), "headline": iit["headline"].strip(),
+        "headline_size": "l" if len(iit["headline"]) <= 40 else "m" if len(iit["headline"]) <= 70 else "s",
+        "parts_line": parts_line(iit.get("parts") or []), "parts": parts,
+        "verdict_color": verdict_color(check), "accent": accent(check),
+        "started": started, "who": who, "trail": trail, "origin_source": trail[-1] if trail else None,
+        "changed": [c.get("note", "") for c in f.get("what_changed") or [] if c.get("note")],
+        "settle": settle, "sources": sources, "keep_asking": [q for q in f.get("keep_asking") or [] if q],
+    }
+
+
+def page(check, token, origin):
+    """The public page a shared link opens: the same Verdict and Evidence as the app, for phone and desktop."""
+    global _env
+    if _env is None:
+        from jinja2 import Environment, FileSystemLoader, select_autoescape
+        _env = Environment(loader=FileSystemLoader(os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")),
+                           autoescape=select_autoescape(["html"]))
+    return _env.get_template("shared_check.html").render(v=view(check, token, origin))
+
+
+def background_path(check):
+    name = (check.get("data") or {}).get("background")
+    path = os.path.join(pipeline.frames_dir(check["id"]), name) if name else ""
+    return path if path and os.path.exists(path) else None

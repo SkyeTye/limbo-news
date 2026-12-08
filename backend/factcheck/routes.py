@@ -366,6 +366,28 @@ def shared_card(token):
     return resp
 
 
+@bp.route("/s/<token>/bg.jpg")
+def shared_background(token):
+    """The check's own glow, for the shared page's background."""
+    path = share.background_path(_shared(token))
+    if not path:
+        abort(404)
+    resp = send_file(path, mimetype="image/jpeg", max_age=86400)
+    return resp
+
+
+SHARED_FONTS = {"geist.ttf": "Geist-Regular.ttf", "geist-semibold.ttf": "Geist-SemiBold.ttf",
+                "geist-mono.ttf": "GeistMono-Medium.ttf", "archivo.ttf": "Archivo-ExpandedExtraBold.ttf"}
+
+
+@bp.route("/s/font/<name>")
+def shared_font(name):
+    """The app's fonts, for the shared page (they ship with the server for the share card)."""
+    if name not in SHARED_FONTS:
+        abort(404)
+    return send_from_directory(share.FONTS, SHARED_FONTS[name], mimetype="font/ttf", max_age=31536000)
+
+
 @bp.route("/api/check/<cid>/retry", methods=["POST"])
 def retry(cid):
     _require()

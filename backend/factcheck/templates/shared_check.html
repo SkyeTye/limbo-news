@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0a090d">
+<title>{{ v.headline }} · Limbo</title>
+<meta name="description" content="{{ v.parts_line }}">
+<meta property="og:title" content="{{ v.headline }}">
+<meta property="og:description" content="Is it true? “{{ v.claim }}” {{ v.parts_line }}">
+<meta property="og:image" content="{{ v.card }}">
+<meta property="og:image:width" content="1080"><meta property="og:image:height" content="1920">
+<meta property="og:url" content="{{ v.url }}">
+<meta property="og:site_name" content="Limbo">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{{ v.card }}">
+<link rel="preload" href="/s/font/archivo.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="/css/shared.css?v=1">
+<style>:root{--verdict:{{ v.verdict_color }};--accent:{{ v.accent }}}</style>
+</head>
+<body class="side-verdict{% if not (v.sources or v.settle or v.started) %} no-evidence{% endif %}">
+
+<div class="bg" aria-hidden="true">
+  {% if v.background %}<div class="bg-img" style="background-image:url('{{ v.background }}')"></div>{% else %}<div class="bg-img bg-ink"></div>{% endif %}
+  <div class="bg-scrim"></div>
+  <div class="ledger"></div>
+</div>
+
+<header class="top">
+  <a class="brand" href="/" aria-label="Limbo">LIMBO</a>
+  <div class="top-title" aria-hidden="true"><span class="t-verdict">VERDICT</span><span class="t-evidence">EVIDENCE</span></div>
+  <div class="menu-wrap">
+    <button class="round" id="menu-btn" aria-label="More" aria-haspopup="menu" aria-expanded="false">
+      <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
+    <div class="menu" id="menu" role="menu" hidden>
+      <button role="menuitem" data-act="share-check">Share the full check</button>
+      <button role="menuitem" data-act="copy-link">Copy link</button>
+      {% if v.post_url %}<a role="menuitem" href="{{ v.post_url }}" target="_blank" rel="noopener nofollow">Open the original post</a>{% endif %}
+    </div>
+  </div>
+</header>
+
+<main class="pager" id="pager">
+
+  <!-- VERDICT -->
+  <section class="side verdict" id="verdict" aria-label="Verdict">
+    <div class="col">
+      <h2 class="col-head">Verdict</h2>
+      {% if v.post_url %}
+      <a class="meta" href="{{ v.post_url }}" target="_blank" rel="noopener nofollow">
+        {{ "Original post" ~ (" on " ~ v.platform if v.platform else "") }}{% if v.posted %} · {{ v.posted }}{% endif %}
+        <svg class="ne" viewBox="0 0 12 12"><path d="M3.5 8.5l5-5M4.5 3.5h4v4"/></svg>
+      </a>
+      {% endif %}
+
+      <div class="flip" id="flip" tabindex="0" role="button" aria-label="Verdict card. Tap to see each part.">
+        <div class="flip-inner">
+          <article class="face front"{% if v.background %} style="--bg:url('{{ v.background }}')"{% endif %}>
+            <div class="face-top">
+              <p class="mono dim">{{ [v.handle, v.platform | upper] | select | join(" · ") }}</p>
+              <p class="claim">“{{ v.claim }}”</p>
+            </div>
+            <div class="face-bottom">
+              <p class="label">Is it true?</p>
+              <h1 class="headline size-{{ v.headline_size }}">{{ v.headline }}</h1>
+              {% if v.parts_line %}<p class="parts-line">{{ v.parts_line }}</p>{% endif %}
+              <div class="face-foot"><span class="logo">LIMBO</span><span class="mono dim">Tap to see each part ↻</span></div>
+            </div>
+          </article>
+          <article class="face back">
+            <p class="label">{{ v.parts | length }} part{{ "" if v.parts | length == 1 else "s" }}, answered one by one</p>
+            <ol class="parts">
+              {% for p in v.parts %}
+              <li>
+                <div class="part-q"><span>{{ p.question }}</span><span class="chip" style="--c:{{ p.color }}">{{ p.word }}</span></div>
+                {% if p.line %}<p>{{ p.line }}</p>{% endif %}
+              </li>
+              {% endfor %}
+            </ol>
+            <div class="face-foot"><span class="logo">LIMBO</span><span class="mono dim">Tap to flip back ↻</span></div>
+          </article>
+        </div>
+      </div>
+
+      <div class="card-actions">
+        <button class="pill ghost" data-act="share-card">
+          <svg viewBox="0 0 24 24"><path d="M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7"/></svg>
+          Share this card
+        </button>
+        <button class="pill ghost" data-act="to-evidence">See the evidence →</button>
+      </div>
+
+      <form class="bar inline" data-mode="ask" autocomplete="off">
+        <input name="q" placeholder="Ask a follow-up" aria-label="Ask a follow-up">
+        <button class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg></button>
+      </form>
+      {% if v.keep_asking %}
+      <div class="wcard ask">
+        <p class="label">Keep asking</p>
+        {% for q in v.keep_asking %}
+        <button class="ask-q" data-q="{{ q }}"><span>{{ q }}</span><svg class="ne" viewBox="0 0 12 12"><path d="M3.5 8.5l5-5M4.5 3.5h4v4"/></svg></button>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <div id="thread"></div>
+
+
+      <footer class="about">
+        <span class="logo">LIMBO</span>
+        <p>Limbo checks the videos you're not sure about. It finds where a story started and the documents that would settle it, and links every source so you can read it yourself.</p>
+        <p class="dim">The iPhone app is in beta.</p>
+      </footer>
+    </div>
+  </section>
+
+  <!-- EVIDENCE -->
+  <section class="side evidence" id="evidence" aria-label="Evidence">
+    <div class="col">
+      <h2 class="col-head">Evidence</h2>
+      <form class="bar inline" data-mode="search" autocomplete="off">
+        <input name="q" placeholder="Search the sources" aria-label="Search the sources" type="search">
+        <button class="send" aria-label="Search"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></button>
+      </form>
+      <p class="claim-pin">“{{ v.claim }}”</p>
+
+      <div id="results" class="results" hidden></div>
+
+      {% if v.started %}
+      <button class="wcard started" data-act="started">
+        <span class="label">Where it started <svg class="ne" viewBox="0 0 12 12"><path d="M3.5 8.5l5-5M4.5 3.5h4v4"/></svg></span>
+        <span class="started-line">{{ v.started }}</span>
+        {% if v.origin_source %}<span class="mono dim">{{ v.origin_source.name }}{% if v.origin_source.date %} · {{ v.origin_source.date }}{% endif %}</span>{% endif %}
+      </button>
+      {% endif %}
+
+      {% if v.settle %}
+      <div class="wcard settle">
+        <p class="label">What would settle it</p>
+        {% for d in v.settle %}
+        <details class="doc" data-search="{{ d.name }} {{ d.would_show }} {{ d.reason }} {{ d.holder }}">
+          <summary><span>{{ d.name }}</span><span class="chip" style="--c:{{ d.color }}">{{ d.word }}</span></summary>
+          {% if d.would_show %}<p>{{ d.would_show }}</p>{% endif %}
+          {% if d.reason %}<p class="strong">{{ d.reason }}</p>{% endif %}
+          {% if d.holder %}<p class="dim">Held by {{ d.holder }}</p>{% endif %}
+          {% if d.how_to_get %}<p class="dim">{{ d.how_to_get }}</p>{% endif %}
+        </details>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if v.sources %}
+      <p class="label out" id="src-label">Exact words from {{ v.sources | length }} source{{ "" if v.sources | length == 1 else "s" }}</p>
+      <div class="sources">
+        {% for s in v.sources %}
+        <button class="wcard source" data-ref="{{ loop.index0 }}" style="--c:{{ s.color }}">
+          <span class="src-head"><b>{{ s.name }}</b>{% if s.date %}<span class="mono dim">{{ s.date }}</span>{% endif %}</span>
+          {% if s.passage %}<q>{{ s.passage }}</q>{% endif %}
+          {% if s.tells %}<span class="tells">{{ s.tells }}</span>{% endif %}
+          {% if s.kind_name %}<span class="chip" style="--c:{{ s.color }}">{{ s.kind_name }}</span>{% endif %}
+        </button>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+</main>
+
+<!-- Phone: one bar at the bottom, the toggle and the box that changes with the side. -->
+<div class="bottom">
+  <div class="toggle" role="tablist">
+    <button role="tab" data-side="verdict" aria-selected="true">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span class="w">Verdict</span></button>
+    <button role="tab" data-side="evidence" aria-selected="false">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/></svg><span class="w">Evidence</span></button>
+  </div>
+  <form class="bar" id="bottom-bar" autocomplete="off">
+    <input name="q" placeholder="Ask a follow-up" aria-label="Ask a follow-up">
+    <button class="send" aria-label="Send">
+      <svg class="i-ask" viewBox="0 0 24 24"><path d="M12 19V5m0 0l-6 6m6-6l6 6"/></svg>
+      <svg class="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>
+    </button>
+  </form>
+</div>
+
+<div class="sheet-wrap" id="sheet" hidden>
+  <div class="sheet-dim" data-act="close"></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <button class="round close" data-act="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <div id="sheet-body"></div>
+  </div>
+</div>
+<div id="toast" role="status"></div>
+
+<script type="application/json" id="check-data">{{ {
+  "url": v.url, "card": v.card, "headline": v.headline, "claim": v.claim,
+  "started": v.started, "who": v.who, "changed": v.changed, "origin": v.origin_source,
+  "trail": v.trail, "sources": v.sources, "settle": v.settle, "parts": v.parts
+} | tojson }}</script>
+<script src="/js/shared.js?v=1"></script>
+</body>
+</html>
