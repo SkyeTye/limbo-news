@@ -85,7 +85,7 @@ button.wcard:hover{background:rgba(24,22,30,.9)}
 .back{background:rgba(14,13,18,.94);transform:rotateY(180deg);gap:6px}
 .claim{margin:12px 0 0;color:var(--quote);font-size:17px;line-height:1.42}
 .face-bottom .label{margin-bottom:10px}
-.headline{font:800 32px/1.05 var(--display);color:var(--verdict);margin:0 0 14px;letter-spacing:-.005em;text-wrap:balance}
+.headline{font:800 32px/1.05 var(--display);color:var(--verdict);margin:0 0 18px;letter-spacing:-.005em;text-wrap:balance}
 .headline.size-m{font-size:27px} .headline.size-s{font-size:23px;line-height:1.1}
 .parts-line{margin:0 0 16px;color:var(--body);font-size:14.5px}
 .face-foot{display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid rgba(255,255,255,.12);padding-top:14px;margin-top:auto}
