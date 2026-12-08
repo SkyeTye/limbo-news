@@ -232,7 +232,7 @@ expect(extract.quote_found(pk, [{"t": "0:01", "text": "NEW STUDY: 7 IN 10 TEENS 
 expect(extract.quote_found(pk, [], "teens are addicted to phones everywhere") == "", "words not in the video are not found")
 expect(bool(extract.STITCH.search("one thing... another")) and bool(extract.STITCH.search("one … two")), "stitched quotes are caught")
 expect(research.no_dash("Real \u2014 but not typical") == "Real, but not typical", "em dashes become commas in our own text")
-expect(research.line_limit(1) == 28 and research.line_limit(2) == 14 and research.line_limit(3) == 9, "line limits keep Is it true at 40 words")
+expect(research.line_limit(1) == 28 and research.line_limit(2) == 14 and research.line_limit(3) == 9, "line limits keep Is it true at 42 words")
 
 R = {"plan": {"parts": [{"id": "P1", "question": "q1", "about": "fact"}, {"id": "P2", "question": "q2", "about": "said"},
                         {"id": "P3", "question": "q3", "about": "fact"}], "disproof": []},

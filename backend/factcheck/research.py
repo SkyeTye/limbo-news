@@ -52,8 +52,8 @@ TYPE_LABEL = {"record_or_filing": "document", "study_or_dataset": "document", "t
               "official_statement": "own_words", "own_post": "own_words", "news_or_analysis": "reporting",
               "advocacy": "claim", "social_post": "claim", "reference": "reporting", "other": "claim"}
 
-HEADLINE_WORDS = 12   # Step 9's headline; the rest of "Is it true" (40 words) goes to the part lines
-IS_IT_TRUE_WORDS = 40
+HEADLINE_WORDS = 14   # Step 9's headline (it opens with Yes, No or Partly); the rest of "Is it true" (42 words) goes to the part lines
+IS_IT_TRUE_WORDS = 42
 # SOP 0.7.2: every word the reader sees is written for a beginner.
 BEGINNER = """
 - Write for a beginner who has never heard of the people, places, agencies or terms involved. The first time an organization, law or acronym comes up, use its full name and say in a few words what it is ("the Georgia Bureau of Investigation, the state's investigative police", never just "GBI"). After that, a short name is fine. Say what a term means instead of using it ("searched his license plate", not "ran an LPR query"). Sources use insider words; the reader doesn't. Exact passages are never changed.
@@ -98,7 +98,7 @@ steplog.define({
     "judge_sees_evidence_only": ("The judge sees only questions, passages and document statuses: no articles, no video, no framing.", "code"),
     "line_cites_passage": ("Every line cites at least one passage or document status, and each one exists.", "code"),
     "documented_needs_document": ("'Documented' or 'Contradicted' needs a document, or own words when the part is about what was said or lived.", "code"),
-    "line_length": ("Each part's line fits the 40-word limit for Is it true.", "code"),
+    "line_length": ("Each part's line fits the 42-word limit for Is it true.", "code"),
     "line_supported": ("A second check confirms the cited passages support the line. A line that fails is removed.", "code"),
     # 9 · point
     "point_no_new_research": ("Uses only the passages already gathered: no tools, no search.", "code"),
@@ -111,7 +111,7 @@ steplog.define({
     "final_no_reporting_only_documented": ("No part is 'Documented' on reporting, statements or fact-checks alone.", "code"),
     "final_no_factcheck_document": ("No fact-check site appears as a document.", "code"),
     "final_claim_length": ("The plain claim is 25 words or fewer.", "code"),
-    "final_is_it_true_length": ("Is it true is 40 words or fewer.", "code"),
+    "final_is_it_true_length": ("Is it true is 42 words or fewer.", "code"),
     "final_no_em_dash": ("No em dashes in the finding (fixed automatically).", "code"),
     "final_archived": ("Every source is sent to the Wayback Machine.", "code"),
     "final_acronyms_explained": ("Every acronym in our own words is spelled out for a beginner (logged, not enforced yet).", "code"),
@@ -942,8 +942,8 @@ def support_check(check, claim, R):
 POINT_SYSTEM = """You bring a video's broader point back in, after its claim was researched part by part. You see the point (what a viewer would repeat to a friend), the plain claim, and each part's settled result with its line and the passages it cites. You do no new research.
 
 1. Given the parts, does the point stand, partly stand, or not stand? If the parts can't say, use cant_say.
-2. Write the headline that answers it: up to two short sentences, {hw} words or fewer in all. Example: "The tracking is real. The billboard isn't what does it."
-3. Also write a parts_only_headline that ignores the point and sums up the parts alone, same length.
+2. Write the headline as a reply to "Is it true?": up to two short sentences, {hw} words or fewer in all. Open with the answer (Yes, No, Partly, Mostly, Not quite, or Not yet clear), then what shows it, naming who found it. Examples: "Yes. MIT's 2024 study found the same drop." "Partly. The tracking is real, but the billboard isn't what does it."
+3. Also write a parts_only_headline that ignores the point and sums up the parts alone, same length, opening the same way.
 4. If the point rests on something no part checked, name it in unchecked (one short sentence) and never assert it in the headline. Otherwise "".
 
 Rules:
