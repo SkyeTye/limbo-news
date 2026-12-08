@@ -60,6 +60,9 @@ STRONG_EFFORT = os.environ.get("FACTCHECK_STRONG_EFFORT", "high")              #
 GATHER_READS = int(_num("FACTCHECK_GATHER_READS", 12))
 GATHER_SEARCHES = int(_num("FACTCHECK_GATHER_SEARCHES", 18))
 CHECK_CAP_USD = _num("FACTCHECK_CHECK_CAP_USD", 1.00)  # one 0.7 check stops its paid steps past this
+# Writing the answer (steps 9 to 11) costs a few cents. Once the research is done, the cap moves up by this much at most,
+# so a check that spent its cap on research still gets its answer instead of stopping one step short.
+FINISH_RESERVE_USD = _num("FACTCHECK_FINISH_RESERVE_USD", 0.20)
 # Follow-ups on a finished check (SOP 0.7.8): answered from the check; "Look into it" runs a short research round.
 FOLLOWUP_MODEL = os.environ.get("FACTCHECK_FOLLOWUP_MODEL", "claude-sonnet-5-5")
 FOLLOWUP_READS = int(_num("FACTCHECK_FOLLOWUP_READS", 6))

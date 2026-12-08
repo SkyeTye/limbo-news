@@ -430,6 +430,18 @@ def shared_card(token):
     return resp
 
 
+@bp.route("/api/check/<cid>/finish", methods=["POST"])
+def finish(cid):
+    """Finish a check that stopped after its research (usually at the cost cap): only the answer is written."""
+    _require()
+    problem = pipeline.finish_problem(cid)
+    if problem:
+        return jsonify({"error": problem}), 404 if problem == "No such check." else 409
+    db.update_check(cid, status="queued", step="Waiting to finish", error="")
+    pipeline.submit(("finish", cid))
+    return jsonify({"ok": True, "id": cid})
+
+
 @bp.route("/api/check/<cid>/retry", methods=["POST"])
 def retry(cid):
     _require()

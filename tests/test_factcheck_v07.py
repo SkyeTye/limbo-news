@@ -408,6 +408,32 @@ prompts = [research.PLAN_SYSTEM, research.ORIGIN_SYSTEM, research.GATHER_SYSTEM,
            research.POINT_SYSTEM, research.HEADCHECK_SYSTEM, research.WRITE_SYSTEM, extract.SYSTEM_07, extract.SCREEN_SYSTEM, tracer.SYSTEM_07]
 expect(not any("\u2014" in p for p in prompts), "no em dashes in any 0.7 prompt")
 
+print("finishing a check that stopped at its cost cap")
+before_steps = len(db.steps_for(cid))
+v_saved = dict(v); v_saved.pop("finding", None); v_saved.pop("point", None)
+db.merge_claim_data(claim["id"], v07=v_saved, stage="stopped")
+db.update_claim(claim["id"], status="stopped")
+db.merge_check_data(cid, warnings=["Stopped early: This check reached its $1.00 cost cap, so it stopped early."])
+db.update_check(cid, status="partial", error="This check reached its $1.00 cost cap, so it stopped early.")
+searches_before = len(searched)
+expect(pipeline.finish_problem(cid) == "", "a check stopped after its research can be finished")
+r = cl.post(f"/api/check/{cid}/finish")
+expect(r.status_code == 200 and db.get_check(cid)["status"] == "queued", "finish is queued")
+pipeline.finish_check_07(cid)  # what the worker runs
+check = db.get_check(cid)
+claim = db.claims_for(cid)[0]
+expect(check["status"] == "done" and not check["error"] and not check["data"]["warnings"], f"finished clean ({check['status']}, {check['error']!r})")
+expect(claim["status"] == "done" and claim["data"]["v07"]["finding"]["is_it_true"]["headline"], "the finding is written")
+new = [s["name"] for s in db.steps_for(cid)][before_steps:]
+expect(new[:3] == ["point", "headline_check", "write"] and "trace" not in new and "gather_docs" not in new and len(searched) == searches_before,
+       f"only steps 9 to 11 ran again, nothing searched: {new}")
+expect(cl.post(f"/api/check/{cid}/finish").status_code == 409, "a finished check can't be finished again")
+budget.set_cap(cid, 1.0)
+budget._ledgers[cid] = {"version": "", "usd": 0.99, "stages": {}}
+budget.set_cap(cid, max(config.CHECK_CAP_USD, budget.spent(cid) + config.FINISH_RESERVE_USD))
+expect(abs(budget._caps[cid] - 1.19) < 1e-9, "after the research, the cap moves up just enough to write the answer")
+budget.finish(cid)
+
 if os.environ.get("V07_DUMP"):  # the check as the page gets it, for a screenshot harness
     with open(os.environ["V07_DUMP"], "w") as fh:
         json.dump(cl.get(f"/api/check/{cid}").get_json(), fh)
