@@ -81,6 +81,9 @@ im.save(os.path.join(TMP, "card.png"))
 expect(anon.get("/s/nope-nope").status_code == 404, "a made-up link finds nothing")
 running = db.create_check("https://www.tiktok.com/@a/video/2", "https://www.tiktok.com/@a/video/2", "tiktok")
 expect(web.post(f"/api/check/{running}/share").status_code == 409, "an unfinished check can't be shared")
+db.update_check(cid, status="partial")
+expect(web.post(f"/api/check/{cid}/share").get_json().get("url") == r["url"], "a finished check with a warning can still be shared")
+db.update_check(cid, status="done")
 
 # Older checks get a background the first time they're seen
 old = db.create_check("https://www.tiktok.com/@a/video/3", "https://www.tiktok.com/@a/video/3", "tiktok")

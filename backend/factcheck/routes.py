@@ -333,7 +333,8 @@ def share_check(cid):
     check = _check_with_claims(cid)
     if not check:
         abort(404)
-    if check["status"] != "done" or not share.finding_of(check):
+    # "partial" is a finished check that logged a warning along the way: it still has its answer.
+    if check["status"] not in ("done", "partial") or not share.finding_of(check):
         return jsonify({"error": "Only a finished check can be shared."}), 409
     tok = db.share_token(cid)
     origin = request.host_url.rstrip("/")
