@@ -179,7 +179,7 @@ def agent(kw, model, system):
         assert "hooked on their phones" not in user0, "the gatherer never sees the point"
         pdf, news, pf = (sid_of(u) for u in ("https://stanford.example.edu/paper.pdf", "https://news.example.org/stanford-phone-study", "https://www.politifact.com/x"))
         rp = lambda **k: ("record_passage", {"part_ids": ["P1"], "doc_id": "", "source_name": "Stanford University", "tells": "x", "maker": "Stanford researchers", "maker_interest": "none clear", **k})
-        steps = [rp(source_id=pdf, passage="31% met criteria for problematic smartphone use", part_ids=["P2"], label="document", doc_id="D1", tells="The study's figure is 31% problematic use."),
+        steps = [rp(source_id=pdf, passage="31% met criteria for problematic smartphone use", part_ids=["P2"], label="document", doc_id="D1", tells="The study's figure is 31% problematic use.", what_it_is="The Stanford study itself."),
                  rp(source_id=pdf, passage="Problematic use is not a clinical diagnosis of addiction.", label="document", doc_id="D1", tells="It says this is not addiction."),
                  rp(source_id=pdf, passage="Problematic use is a clinical diagnosis of addiction", label="document", doc_id="D1"),
                  ("read_source", {"url": "https://www.politifact.com/x"}),
@@ -232,7 +232,7 @@ expect(extract.quote_found(pk, [{"t": "0:01", "text": "NEW STUDY: 7 IN 10 TEENS 
 expect(extract.quote_found(pk, [], "teens are addicted to phones everywhere") == "", "words not in the video are not found")
 expect(bool(extract.STITCH.search("one thing... another")) and bool(extract.STITCH.search("one … two")), "stitched quotes are caught")
 expect(research.no_dash("Real \u2014 but not typical") == "Real, but not typical", "em dashes become commas in our own text")
-expect(research.line_limit(1) == 28 and research.line_limit(2) == 14 and research.line_limit(3) == 9, "line limits keep Is it true at 40 words")
+expect(research.line_limit(1) == 28 and research.line_limit(2) == 14 and research.line_limit(3) == 9, "line limits keep Is it true at 42 words")
 
 R = {"plan": {"parts": [{"id": "P1", "question": "q1", "about": "fact"}, {"id": "P2", "question": "q2", "about": "said"},
                         {"id": "P3", "question": "q3", "about": "fact"}], "disproof": []},
@@ -312,6 +312,8 @@ expect(f["is_it_true"]["headline"] == "The study is real. It found 31%, not 70% 
 expect(research.is_it_true_words(f) <= 40, f"Is it true is {research.is_it_true_words(f)} words")
 expect([h["ref"] for h in f["how_we_know"]] == ["S1", "S2", "S3", "E1", "E2", "E3"], "How we know lists the chain and every passage")
 expect([h["label"] for h in f["how_we_know"]][:3] == ["reporting", "reporting", "document"], "chain steps get source labels")
+expect(f["how_we_know"][3]["what"] == "The Stanford study itself", "each passage says in a few words what its source is")
+expect(f["how_we_know"][4]["what"] == "", "a passage recorded without it has none")
 expect(len(f["what_would_settle_it"]) == 3 and f["what_would_settle_it"][1]["status_name"] == "Out of reach", "What would settle it shows each document")
 expect("what_you_can_do" not in f and calls["by"]["record_writing"] == 1, "no 'What you can do' (SOP 0.7.2); the writer only writes Keep asking")
 expect(research.unexplained_acronyms("The GBI says 60 searches. The FBI wasn't involved.") == ["GBI", "FBI"]
@@ -405,6 +407,32 @@ for p in ("/js/check.js", "/css/check.css"):
 prompts = [research.PLAN_SYSTEM, research.ORIGIN_SYSTEM, research.GATHER_SYSTEM, research.SETTLE_SYSTEM, research.SUPPORT_SYSTEM,
            research.POINT_SYSTEM, research.HEADCHECK_SYSTEM, research.WRITE_SYSTEM, extract.SYSTEM_07, extract.SCREEN_SYSTEM, tracer.SYSTEM_07]
 expect(not any("\u2014" in p for p in prompts), "no em dashes in any 0.7 prompt")
+
+print("finishing a check that stopped at its cost cap")
+before_steps = len(db.steps_for(cid))
+v_saved = dict(v); v_saved.pop("finding", None); v_saved.pop("point", None)
+db.merge_claim_data(claim["id"], v07=v_saved, stage="stopped")
+db.update_claim(claim["id"], status="stopped")
+db.merge_check_data(cid, warnings=["Stopped early: This check reached its $1.00 cost cap, so it stopped early."])
+db.update_check(cid, status="partial", error="This check reached its $1.00 cost cap, so it stopped early.")
+searches_before = len(searched)
+expect(pipeline.finish_problem(cid) == "", "a check stopped after its research can be finished")
+r = cl.post(f"/api/check/{cid}/finish")
+expect(r.status_code == 200 and db.get_check(cid)["status"] == "queued", "finish is queued")
+pipeline.finish_check_07(cid)  # what the worker runs
+check = db.get_check(cid)
+claim = db.claims_for(cid)[0]
+expect(check["status"] == "done" and not check["error"] and not check["data"]["warnings"], f"finished clean ({check['status']}, {check['error']!r})")
+expect(claim["status"] == "done" and claim["data"]["v07"]["finding"]["is_it_true"]["headline"], "the finding is written")
+new = [s["name"] for s in db.steps_for(cid)][before_steps:]
+expect(new[:3] == ["point", "headline_check", "write"] and "trace" not in new and "gather_docs" not in new and len(searched) == searches_before,
+       f"only steps 9 to 11 ran again, nothing searched: {new}")
+expect(cl.post(f"/api/check/{cid}/finish").status_code == 409, "a finished check can't be finished again")
+budget.set_cap(cid, 1.0)
+budget._ledgers[cid] = {"version": "", "usd": 0.99, "stages": {}}
+budget.set_cap(cid, max(config.CHECK_CAP_USD, budget.spent(cid) + config.FINISH_RESERVE_USD))
+expect(abs(budget._caps[cid] - 1.19) < 1e-9, "after the research, the cap moves up just enough to write the answer")
+budget.finish(cid)
 
 if os.environ.get("V07_DUMP"):  # the check as the page gets it, for a screenshot harness
     with open(os.environ["V07_DUMP"], "w") as fh:

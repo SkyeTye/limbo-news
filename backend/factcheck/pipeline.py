@@ -48,6 +48,11 @@ def start_worker():
         for cl in db.claims_for(c["id"]):
             if cl["status"] in ("queued", "tracing"):
                 db.update_claim(cl["id"], status="failed", bottom_line="Interrupted by a server restart.")
+    try:
+        from . import followup
+        followup.interrupted()
+    except Exception as e:
+        print("[followup] restart cleanup failed:", e)
     threading.Thread(target=_worker, daemon=True, name="factcheck-worker").start()
     threading.Thread(target=_archiver, daemon=True, name="factcheck-archiver").start()
 
@@ -74,6 +79,8 @@ def _worker():
                 run_check(job[1])
             elif job[0] == "claim":
                 run_single_claim(job[1], job[2])
+            elif job[0] == "finish":
+                finish_check_07(job[1])
         except Exception:
             traceback.print_exc()
         finally:
@@ -420,31 +427,97 @@ def run_check_07(check_id):
         research.settle(check, claim, R)
         save()
 
-        # 9 · Back to the point, 10 · Write the finding, 11 · Final checks
-        stage("answer")
-        step("Writing the answer")
-        research.back_to_point(check, claim, R, extracted.get("point"))
-        research.write_finding(check, claim, R, R["origin"], trace_result)
-        save()
-        step("Final checks")
-        fix, other, ids = research.final_checks(check, claim, R)
-        if fix:  # one re-run of the step that caused it
-            research.write_finding(check, claim, R, R["origin"], trace_result, attempt=2, fix=fix)
-            fix, other, ids = research.final_checks(check, claim, R, attempt=2)
-        for sid in ids:
-            _archive_q.put(sid)
-        problems = fix + other
-        warnings += [f"Final checks: {p}" for p in problems]
-        save()
-        stage("done")
-        db.update_claim(claim_id, status="done")
-        db.merge_check_data(check_id, warnings=warnings)
-        db.update_check(check_id, status="partial" if (problems or warnings) else "done", step="")
+        # 9 to 11 · Write the answer
+        _answer_07(check, claim, R, trace_result, extracted.get("point"), warnings, step, stage, save)
     except budget.BudgetError as e:
         _stop_07(check_id, claim_id, warnings, e.public)
     except Exception as e:
         traceback.print_exc()
         _stop_07(check_id, claim_id, warnings, str(e)[:400])
+    finally:
+        budget.finish(check_id)
+
+
+def _answer_07(check, claim, R, trace_result, point, warnings, step, stage, save):
+    """Steps 9 to 11, once the research is done. Also how a check stopped at its cap is finished (finish_check_07)."""
+    # 9 · Back to the point, 10 · Write the finding, 11 · Final checks
+    check_id, claim_id = check["id"], claim["id"]
+    budget.set_cap(check_id, max(config.CHECK_CAP_USD, budget.spent(check_id) + config.FINISH_RESERVE_USD))
+    stage("answer")
+    step("Writing the answer")
+    research.back_to_point(check, claim, R, point)
+    research.write_finding(check, claim, R, R["origin"], trace_result)
+    save()
+    step("Final checks")
+    fix, other, ids = research.final_checks(check, claim, R)
+    if fix:  # one re-run of the step that caused it
+        research.write_finding(check, claim, R, R["origin"], trace_result, attempt=2, fix=fix)
+        fix, other, ids = research.final_checks(check, claim, R, attempt=2)
+    for sid in ids:
+        _archive_q.put(sid)
+    problems = fix + other
+    warnings += [f"Final checks: {p}" for p in problems]
+    save()
+    stage("done")
+    db.update_claim(claim_id, status="done")
+    db.merge_check_data(check_id, warnings=warnings)
+    db.update_check(check_id, status="partial" if (problems or warnings) else "done", step="")
+
+
+def _finishable_07(check_id):
+    """The 0.7 claim and its saved research, when a check stopped after the research was done. Else (None, None)."""
+    check = db.get_check(check_id)
+    claims = [c for c in db.claims_for(check_id) if (c.get("data") or {}).get("pipeline") == "0.7"] if check else []
+    claim = next((c for c in claims if c.get("central")), claims[0] if claims else None)
+    R = ((claim or {}).get("data") or {}).get("v07") or {}
+    if not claim or not R.get("parts") or not R.get("origin"):
+        return None, None
+    return claim, R
+
+
+def finish_problem(check_id):
+    """Why a check can't be finished, or "" when it can."""
+    check = db.get_check(check_id)
+    if not check:
+        return "No such check."
+    if check["status"] in ("queued", "running"):
+        return "Already running."
+    if check["status"] == "done":
+        return "This check is already finished."
+    if _finishable_07(check_id)[0] is None:
+        return "This check stopped before its research was done, so it can't be finished. Run it again instead."
+    return ""
+
+
+def finish_check_07(check_id):
+    """Finish a 0.7 check that stopped (usually at its cost cap) after the research: run steps 9 to 11 from what was saved.
+    Nothing is searched or read again, so it costs a few cents."""
+    check = db.get_check(check_id)
+    claim, R = _finishable_07(check_id)
+    if not claim:
+        return
+    warnings = [w for w in ((check.get("data") or {}).get("warnings") or []) if not w.startswith("Stopped early:")]
+
+    def step(s):
+        budget.stop_if_cancelled(check_id)
+        db.update_check(check_id, step=s)
+
+    def stage(name):
+        db.merge_claim_data(claim["id"], stage=name)
+
+    def save():
+        db.merge_claim_data(claim["id"], v07=R)
+
+    trace_result = dict(R.get("trace") or {})
+    db.update_check(check_id, status="running", step="Writing the answer", error="")
+    db.update_claim(claim["id"], status="researching")
+    try:
+        _answer_07(check, claim, R, trace_result, (check.get("data") or {}).get("point"), warnings, step, stage, save)
+    except budget.BudgetError as e:
+        _stop_07(check_id, claim["id"], warnings, e.public)
+    except Exception as e:
+        traceback.print_exc()
+        _stop_07(check_id, claim["id"], warnings, str(e)[:400])
     finally:
         budget.finish(check_id)
 
