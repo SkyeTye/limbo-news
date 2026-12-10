@@ -387,7 +387,8 @@ pipeline.submit = lambda job: None  # don't run it
 d = cl.post("/api/check", json={"url": "https://www.tiktok.com/@old/video/5"}).get_json()
 expect(d.get("duplicate"), "the same video without 0.7 is a duplicate")
 d = cl.post("/api/check", json={"url": "https://www.tiktok.com/@old/video/5", "pipeline": "0.7"}).get_json()
-expect(not d.get("duplicate") and db.get_check(d["id"])["data"]["pipeline"] == "0.7", "asking for 0.7 runs it on an already-checked video")
+expect(not d.get("duplicate") and db.get_check(d["id"])["data"]["pipeline"] == "quick",
+       "older app builds asking for 0.7 get the quick check (SOP 0.8: the full research is Dig deeper)")
 d = cl.post(f"/api/check/{old}/retry", json={"pipeline": "0.7"}).get_json()
 expect(db.get_check(d["id"])["data"]["pipeline"] == "0.7", "Run again with 0.7")
 db.update_check(d["id"], status="done")  # a retry while the last one still runs would just reopen it
