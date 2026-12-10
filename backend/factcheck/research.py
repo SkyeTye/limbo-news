@@ -43,7 +43,14 @@ DOC_STATUSES = ["found", "out_of_reach", "not_found", "doesnt_exist"]
 DOC_STATUS_NAME = {"found": "Found", "out_of_reach": "Out of reach", "not_found": "Not found", "doesnt_exist": "Doesn't exist",
                    "not_looked": "Not looked for yet"}
 ORIGIN_STATUS_NAME = {"origin_confirmed": "Origin confirmed", "earliest_found": "Earliest found",
-                      "no_origin_found": "No origin found", "no_single_origin": "No single origin"}
+                      "no_origin_found": "No origin found", "no_single_origin": "No single origin",
+                      "earliest_seen": "Earliest we found"}  # earliest_seen: the quick check's earliest source, not traced (SOP 0.8)
+# The trick behind a claim (SOP 0.8): how the video's version got away from what the record shows. One per check.
+TRICKS = {"number_changed": "Number changed", "scope_widened": "Stretched too far", "hedge_dropped": "Lost its caveat",
+          "time_shifted": "Old news as new", "correlation_to_causation": "Link sold as cause", "quote_clipped": "Clipped quote",
+          "misattributed": "Wrong person", "wrong_clip": "Wrong footage", "cherry_picked": "Cherry-picked",
+          "self_reported": "Self-reported figure", "credit_stretched": "Credit stretched", "unsupported": "Nothing behind it",
+          "holds_up": "Holds up", "other": "Other"}
 TESTS = ["firsthand", "nothing_earlier_cited", "nothing_older", "passage_matches"]
 TEST_NAME = {"firsthand": "Firsthand", "nothing_earlier_cited": "Nothing earlier cited", "nothing_older": "Nothing older",
              "passage_matches": "Passage matches"}
@@ -238,6 +245,15 @@ PLAN_SCHEMA = {
 SHAPE_LIST = "\n".join(f"- {k}: {v[0]} (origin: {v[1]})" for k, v in ORIGIN_SHAPES.items())
 
 
+def _plan_prompt(quick):
+    if not quick:
+        return PLAN_SYSTEM, PLAN_SCHEMA
+    schema = json.loads(json.dumps(PLAN_SCHEMA))
+    schema["properties"]["searches"] = QUICK_SEARCH_SCHEMA
+    schema["required"] = schema["required"] + ["searches"]
+    return PLAN_SYSTEM + QUICK_PLAN_ADD.replace("{n}", str(config.QUICK_SEARCHES)), schema
+
+
 def plan_problems(out):
     parts = out.get("parts") or []
     ids = [p.get("id") for p in parts]
@@ -301,25 +317,51 @@ def normalize_plan(out, claim_text=""):
             "documents": docs, "disproof": disproof}
 
 
-def plan_claim(check_id, claim):
-    """Step 4. Sees only the quote and the plain claim."""
+QUICK_PLAN_ADD = """
+
+QUICK CHECK (SOP 0.8): also write the web searches that will run all at once, before anything is read. {n} at most:
+- one with the claim's most distinctive exact words or number,
+- one aimed at where the claim started (the person, outlet, study or record behind it),
+- one per part that would prove it false, or find what is true instead,
+- one for the most important settling document at its issuer.
+Searches are plain words a person would type, 3 to 10 words. No search operators."""
+
+QUICK_SEARCH_SCHEMA = {"type": "array", "items": {"type": "object", "properties": {
+    "query": {"type": "string"}, "purpose": {"type": "string", "enum": ["exact", "origin", "disprove", "document", "other"]},
+    "part_id": {"type": "string"}}, "required": ["query", "purpose", "part_id"]}}
+
+
+def plan_claim(check_id, claim, quick=False):
+    """Step 4. Sees only the quote and the plain claim. quick: also names the searches the quick check runs at once."""
     text = f"EXACT WORDS: \"{claim['quote']}\"\nPLAIN CLAIM: {claim['claim']}\n\nORIGIN SHAPES:\n{SHAPE_LIST}\n\nPlan the research."
     content = [{"type": "text", "text": text}]
-    settings = {"model": config.PLAN_MODEL, "effort": config.STRONG_EFFORT, "max_tokens": 12000,
-                "prompt": steplog.save_prompt("planner 0.7", PLAN_SYSTEM)}
+    PLAN_SYSTEM, PLAN_SCHEMA = _plan_prompt(quick)
+    settings = {"model": config.m("PLAN_MODEL"), "effort": config.m("STRONG_EFFORT"), "max_tokens": 12000,
+                "prompt": steplog.save_prompt("planner 0.8 quick" if quick else "planner 0.7", PLAN_SYSTEM)}
     with budget.scope(check_id, "plan"), steplog.step(check_id, "plan", claim_id=claim["id"], settings=settings,
                                                       inp={"text": text}) as st:
         searched_before = bool(db.searches_for(check_id))
-        out = llm.structured(config.PLAN_MODEL, PLAN_SYSTEM, content, "record_plan", PLAN_SCHEMA, max_tokens=12000,
-                             effort=config.STRONG_EFFORT)
+        out = llm.structured(config.m("PLAN_MODEL"), PLAN_SYSTEM, content, "record_plan", PLAN_SCHEMA, max_tokens=12000,
+                             effort=config.m("STRONG_EFFORT"))
         probs = plan_problems(out)
         first_problems = probs
         if probs:
             redo = content + [{"type": "text", "text": "Fix these problems and answer again:\n- " + "\n- ".join(probs)}]
-            out = llm.structured(config.PLAN_MODEL, PLAN_SYSTEM, redo, "record_plan", PLAN_SCHEMA, max_tokens=12000,
-                                 effort=config.STRONG_EFFORT)
+            out = llm.structured(config.m("PLAN_MODEL"), PLAN_SYSTEM, redo, "record_plan", PLAN_SCHEMA, max_tokens=12000,
+                                 effort=config.m("STRONG_EFFORT"))
             probs = plan_problems(out)
         plan = normalize_plan(out, claim["claim"])
+        if quick:
+            ids = {p["id"] for p in plan["parts"]}
+            seen, plan["searches"] = set(), []
+            for q in out.get("searches") or []:
+                qq = " ".join(str(q.get("query") or "").split())[:200]
+                if qq and qq.lower() not in seen and len(plan["searches"]) < config.QUICK_SEARCHES:
+                    seen.add(qq.lower())
+                    plan["searches"].append({"query": qq, "purpose": q.get("purpose") or "other",
+                                             "part_id": q.get("part_id") if q.get("part_id") in ids else ""})
+            if not plan["searches"]:
+                plan["searches"] = [{"query": claim["claim"][:200], "purpose": "exact", "part_id": ""}]
         st.rule("plan_before_search", not searched_before)
         st.rule("plan_sees_claim_only", True, "Input: the quote and the plain claim.")
         st.rule("parts_1_to_3", 1 <= len(out.get("parts") or []) <= 4, f"{len(out.get('parts') or [])} parts")
@@ -476,6 +518,7 @@ HOW TO WORK
    - not_found: searched for and not found. Say what was searched.
    - doesnt_exist: only when the holder says in writing that there is no record, and you recorded that passage. Otherwise it's not_found.
    Missing is a finding. Never pretend a document you can't reach doesn't exist.
+   Stop rules (SOP 0.8): when a figure's only source is the person or group who benefits from it, record their words as own_words or claim, set the documents that would confirm it to not_found ("Only they report this figure. We found no independent tally.") and move on. A page behind a paywall or login is out_of_reach right away: say who holds it, and don't hunt for copies.
 8. If you find a document the plan missed that would settle a part, add it with add_document.
 9. When every planned document has a status, call finish_gathering.
 
@@ -875,20 +918,20 @@ def settle(check, claim, R):
     limit = line_limit(len(_parts(R)))
     system = SETTLE_SYSTEM.replace("{limit}", str(limit))
     text = judge_text(R) + "\nSettle each part."
-    settings = {"model": config.JUDGE_MODEL, "effort": config.STRONG_EFFORT, "max_tokens": 12000, "line_words": limit,
+    settings = {"model": config.m("JUDGE_MODEL"), "effort": config.m("STRONG_EFFORT"), "max_tokens": 12000, "line_words": limit,
                 "prompt": steplog.save_prompt("judge 0.7", system)}
     with budget.scope(check["id"], "settle"), steplog.step(check["id"], "settle", claim_id=claim["id"], settings=settings,
                                                            inp={"text": text}) as st:
         st.rule("judge_sees_evidence_only", True, "Input: questions, passages, document statuses.")
         content = [{"type": "text", "text": text}]
-        out = llm.structured(config.JUDGE_MODEL, system, content, "record_settled_parts", SETTLE_SCHEMA, max_tokens=12000,
-                             effort=config.STRONG_EFFORT)
+        out = llm.structured(config.m("JUDGE_MODEL"), system, content, "record_settled_parts", SETTLE_SCHEMA, max_tokens=12000,
+                             effort=config.m("STRONG_EFFORT"))
         long = [a.get("part_id") for a in out.get("parts") or [] if words(a.get("line")) > limit]
         if long:
             redo = content + [{"type": "text", "text": f"These lines are over {limit} words: {', '.join(map(str, long))}. "
                                                        "Shorten them without changing what they say, and answer again for every part."}]
-            out = llm.structured(config.JUDGE_MODEL, system, redo, "record_settled_parts", SETTLE_SCHEMA, max_tokens=12000,
-                                 effort=config.STRONG_EFFORT)
+            out = llm.structured(config.m("JUDGE_MODEL"), system, redo, "record_settled_parts", SETTLE_SCHEMA, max_tokens=12000,
+                                 effort=config.m("STRONG_EFFORT"))
             long = [a.get("part_id") for a in out.get("parts") or [] if words(a.get("line")) > limit]
         st.rule("line_length", not long, f"Over {limit} words: {', '.join(map(str, long))}" if long else f"{limit} words each")
         settled = apply_settle_rules(st, R, out)
@@ -919,10 +962,10 @@ def support_check(check, claim, R):
     if not parts:
         return
     text = support_text(R, parts)
-    settings = {"model": config.SUPPORT_MODEL, "max_tokens": 3000, "prompt": steplog.save_prompt("support check 0.7", SUPPORT_SYSTEM)}
+    settings = {"model": config.m("SUPPORT_MODEL"), "max_tokens": 3000, "prompt": steplog.save_prompt("support check 0.7", SUPPORT_SYSTEM)}
     with budget.scope(check["id"], "support"), steplog.step(check["id"], "support_check", claim_id=claim["id"],
                                                             settings=settings, inp={"text": text}) as st:
-        out = llm.structured(config.SUPPORT_MODEL, SUPPORT_SYSTEM, [{"type": "text", "text": text}], "record_support", SUPPORT_SCHEMA,
+        out = llm.structured(config.m("SUPPORT_MODEL"), SUPPORT_SYSTEM, [{"type": "text", "text": text}], "record_support", SUPPORT_SCHEMA,
                              max_tokens=3000)
         verdicts = {c.get("part_id"): c for c in out.get("checks") or []}
         ev = _ev(R)
@@ -990,23 +1033,23 @@ def back_to_point(check, claim, R, point):
     """Step 9, then the separate headline check."""
     system = POINT_SYSTEM.replace("{hw}", str(HEADLINE_WORDS))
     text = f"THE POINT: {point or '(none recorded)'}\nTHE PLAIN CLAIM: {claim['claim']}\n\nTHE PARTS:\n{parts_text(R)}"
-    settings = {"model": config.POINT_MODEL, "effort": config.STRONG_EFFORT, "max_tokens": 8000, "headline_words": HEADLINE_WORDS,
+    settings = {"model": config.m("POINT_MODEL"), "effort": config.m("STRONG_EFFORT"), "max_tokens": 8000, "headline_words": HEADLINE_WORDS,
                 "prompt": steplog.save_prompt("point 0.7", system)}
     with budget.scope(check["id"], "point"), steplog.step(check["id"], "point", claim_id=claim["id"], settings=settings,
                                                           inp={"text": text}) as st:
         st.rule("point_no_new_research", True, "No tools were given.")
-        out = llm.structured(config.POINT_MODEL, system, [{"type": "text", "text": text}], "record_headline", POINT_SCHEMA,
-                             max_tokens=8000, effort=config.STRONG_EFFORT)
+        out = llm.structured(config.m("POINT_MODEL"), system, [{"type": "text", "text": text}], "record_headline", POINT_SCHEMA,
+                             max_tokens=8000, effort=config.m("STRONG_EFFORT"))
         res = {"stands": out.get("stands", "cant_say"), "headline": no_dash((out.get("headline") or "").strip()),
                "parts_only_headline": no_dash((out.get("parts_only_headline") or "").strip()),
                "unchecked": no_dash((out.get("unchecked") or "").strip())}
         st.out(res)
     ctext = (f"HEADLINE: {res['headline']}\nPARTS-ONLY HEADLINE: {res['parts_only_headline']}\n\nTHE PARTS:\n{parts_text(R, False)}")
     with budget.scope(check["id"], "point_check"), steplog.step(check["id"], "headline_check", claim_id=claim["id"],
-                                                                settings={"model": config.SUPPORT_MODEL, "max_tokens": 2000,
+                                                                settings={"model": config.m("SUPPORT_MODEL"), "max_tokens": 2000,
                                                                           "prompt": steplog.save_prompt("headline check 0.7", HEADCHECK_SYSTEM)},
                                                                 inp={"text": ctext}) as st:
-        chk = llm.structured(config.SUPPORT_MODEL, HEADCHECK_SYSTEM, [{"type": "text", "text": ctext}], "record_headline_check",
+        chk = llm.structured(config.m("SUPPORT_MODEL"), HEADCHECK_SYSTEM, [{"type": "text", "text": ctext}], "record_headline_check",
                              HEADCHECK_SCHEMA, max_tokens=2000)
         if chk.get("headline_agrees") and res["headline"]:
             used = "headline"
@@ -1135,7 +1178,24 @@ def assemble(claim, R, origin, trace_result, written):
         "started": no_dash((written.get("started") or "").strip()) if words(written.get("started") or "") <= 16 else "",
         "title": no_dash((written.get("title") or "").strip().rstrip(".")) if words(written.get("title") or "") <= 8 else "",
         "topic": written.get("topic") if written.get("topic") in TOPICS else guess_topic(claim.get("claim", "")),
+        "trick": trick_of(R, origin),
+        "lane": R.get("lane") or "deep",
     }
+
+
+def trick_of(R, origin):
+    """The one trick tag for the finding: the reader's (quick lane) when it gave one, else the first change the origin step found,
+    else "Holds up" when every part is documented."""
+    t = R.get("trick") or {}
+    if t.get("type") not in TRICKS:
+        changed = [c for c in origin.get("what_changed") or [] if isinstance(c, dict) and c.get("type") in TRICKS]
+        if changed:
+            t = {"type": changed[0]["type"], "note": changed[0].get("note", "")}
+        elif R.get("parts") and all(p.get("result") == "documented" for p in R["parts"]):
+            t = {"type": "holds_up", "note": ""}
+        else:
+            return {}
+    return {"type": t["type"], "name": TRICKS[t["type"]], "note": no_dash((t.get("note") or "").strip())}
 
 
 def write_finding(check, claim, R, origin, trace_result, attempt=1, fix=None):
@@ -1143,10 +1203,10 @@ def write_finding(check, claim, R, origin, trace_result, attempt=1, fix=None):
     text = write_text(claim, R, origin)
     if fix:
         text += "\n\nLAST TIME THESE FAILED THE FINAL CHECKS. Fix them:\n- " + "\n- ".join(fix)
-    settings = {"model": config.WRITE_MODEL, "max_tokens": 2000, "prompt": steplog.save_prompt("writer 0.7", WRITE_SYSTEM)}
+    settings = {"model": config.m("WRITE_MODEL"), "max_tokens": 2000, "prompt": steplog.save_prompt("writer 0.7", WRITE_SYSTEM)}
     with budget.scope(check["id"], "write"), steplog.step(check["id"], "write", claim_id=claim["id"], attempt=attempt,
                                                           settings=settings, inp={"text": text}) as st:
-        out = llm.structured(config.WRITE_MODEL, WRITE_SYSTEM, [{"type": "text", "text": text}], "record_writing", WRITE_SCHEMA,
+        out = llm.structured(config.m("WRITE_MODEL"), WRITE_SYSTEM, [{"type": "text", "text": text}], "record_writing", WRITE_SCHEMA,
                              max_tokens=2000)
         finding = assemble(claim, R, origin, trace_result, out)
         st.rule("two_questions", len(finding["keep_asking"]) == 2)

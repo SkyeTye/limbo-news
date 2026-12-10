@@ -122,6 +122,22 @@ def _scrim(im):
     return Image.composite(ink, im, a.resize((W, H)))
 
 
+RECEIPT_ORDER = {"document": 0, "own_words": 1, "reporting": 2, "claim": 3}
+
+
+def receipt(f, max_words=40):
+    """The one receipt the card shows (SOP 0.8): a passage a part's line cites, a record before a story about it."""
+    cited = {c for p in (f.get("is_it_true") or {}).get("parts") or [] for c in p.get("cites") or []}
+    rows = [h for h in f.get("how_we_know") or [] if h.get("passage") and len(h["passage"].split()) <= max_words
+            and not _looks_like_code(h.get("passage"))]
+    if not rows:
+        return None
+    rows.sort(key=lambda h: (h.get("ref") not in cited, RECEIPT_ORDER.get(h.get("label"), 4)))
+    h = rows[0]
+    return {"ref": h.get("ref", ""), "name": h.get("name") or h.get("title") or "", "passage": h["passage"].strip(),
+            "url": h.get("url", ""), "label": h.get("label", ""), "kind_name": LABEL_NAME.get(h.get("label"), "")}
+
+
 def card(check):
     got = finding_of(check)
     if not got:
@@ -156,14 +172,28 @@ def card(check):
     d.line((pad, yb, W - pad, yb), fill=(80, 76, 92), width=S)
     yb -= 22 * S
 
-    pl = parts_line(iit.get("parts") or [])
-    if pl:
+    # SOP 0.8: one receipt you can see (the source's own words), else the parts line
+    rc = receipt(f)
+    if rc:
         sm = _font("Geist-Regular.ttf", 14 * S)
-        lines = _wrap(d, pl, sm, width, 2)
+        d.text((pad + 12 * S, yb), rc["name"].upper()[:40], font=small, fill=(176, 172, 190), anchor="ls")
+        yb -= 22 * S
+        lines = _wrap(d, f"“{rc['passage']}”", sm, width - 12 * S, 3)
+        top_y = yb - round(14 * S * 1.4) * (len(lines) - 1) - 14 * S
+        d.line((pad, top_y, pad, yb + 4 * S), fill=acc, width=3 * S)
         for line in reversed(lines):
-            d.text((pad, yb), line, font=sm, fill=(201, 198, 214), anchor="ls")
+            d.text((pad + 12 * S, yb), line, font=sm, fill=(226, 222, 236), anchor="ls")
             yb -= round(14 * S * 1.4)
-        yb -= 10 * S
+        yb -= 14 * S
+    else:
+        pl = parts_line(iit.get("parts") or [])
+        if pl:
+            sm = _font("Geist-Regular.ttf", 14 * S)
+            lines = _wrap(d, pl, sm, width, 2)
+            for line in reversed(lines):
+                d.text((pad, yb), line, font=sm, fill=(201, 198, 214), anchor="ls")
+                yb -= round(14 * S * 1.4)
+            yb -= 10 * S
 
     head = iit["headline"].strip()
     size = 36 if len(head) <= 40 else 31 if len(head) <= 70 else 27
@@ -173,6 +203,15 @@ def card(check):
     for line in reversed(lines):
         d.text((pad, yb), line, font=hf, fill=acc, anchor="ls")
         yb -= lh
+
+    tk = (f.get("trick") or {}).get("name")
+    if tk and (f.get("trick") or {}).get("type") != "other":  # the trick, as a small label above the answer
+        tf = _font("GeistMono-Medium.ttf", 12 * S)
+        label = tk.upper()
+        tw = d.textlength(label, font=tf)
+        yb -= 8 * S
+        d.rounded_rectangle((pad, yb - 22 * S, pad + tw + 20 * S, yb), radius=11 * S, outline=acc, width=S)
+        d.text((pad + 10 * S, yb - 11 * S), label, font=tf, fill=acc, anchor="lm")
 
     out = io.BytesIO()
     im.save(out, "PNG", optimize=True)
@@ -271,6 +310,9 @@ def view(check, token, origin):
         "started": started, "who": who, "trail": trail, "origin_source": trail[-1] if trail else None,
         "changed": [c.get("note", "") for c in f.get("what_changed") or [] if c.get("note")],
         "settle": settle, "sources": sources, "keep_asking": [q for q in f.get("keep_asking") or [] if q],
+        # SOP 0.8: the trick behind the claim, and the one receipt the card leads with
+        "trick": (f.get("trick") or {}) if (f.get("trick") or {}).get("type") not in (None, "", "other") else {},
+        "receipt": receipt(f), "lane": f.get("lane") or "deep", "origin_status_name": f.get("origin_status_name", ""),
     }
 
 

@@ -192,12 +192,15 @@ def create():
     if request.headers.get("X-Forwarded-Proto") == "https":
         origin = origin.replace("http://", "https://", 1)
     force = bool(body.get("force"))
-    want = "0.7" if str(body.get("pipeline") or "") == "0.7" else ""
+    want = str(body.get("pipeline") or "")
+    want = want if want in ("0.7", "quick") else ""
     existing = db.find_check_by_url(url)
     if existing and existing["status"] in ("queued", "running"):  # never two runs of the same post at once
         return jsonify({"ok": True, "id": existing["id"], "duplicate": True, "open_url": f"{origin}/check/{existing['id']}",
                         "message": "Already checking this one. Opening it."})
-    same_pipeline = not want or (existing and (existing.get("data") or {}).get("pipeline") == want)
+    had = (existing.get("data") or {}).get("pipeline") if existing else None
+    # A quick check asked for a video that already has the deep research gets the deep one: it's the fuller answer.
+    same_pipeline = not want or (existing and (had == want or (want == "quick" and had == "0.7")))
     if existing and not force and existing["status"] != "error" and same_pipeline:
         return jsonify({"ok": True, "id": existing["id"], "duplicate": True, "open_url": f"{origin}/check/{existing['id']}",
                         "message": "Already checked. Opening it."})
@@ -212,7 +215,7 @@ def create():
         db.merge_check_data(cid, by=_app_device()["invite_id"])
     pipeline.submit(("check", cid))
     return jsonify({"ok": True, "id": cid, "open_url": f"{origin}/check/{cid}",
-                    "message": "Checking. Claims show up in about a minute, verdicts a few minutes later."})
+                    "message": "Checking. The answer shows up in about a minute."})
 
 
 def _ensure_background(check):
@@ -465,6 +468,22 @@ def finish(cid):
     return jsonify({"ok": True, "id": cid})
 
 
+@bp.route("/api/check/<cid>/deeper", methods=["POST"])
+def dig_deeper(cid):
+    """Dig deeper (SOP 0.8): run the full 0.7 research on a quick check, starting from what it already found."""
+    _require()
+    problem = pipeline.deeper_problem(cid)
+    if problem:
+        return jsonify({"error": problem}), 404 if problem == "No such check." else 409
+    try:
+        budget.ensure_ai()
+    except budget.BudgetError as e:
+        return jsonify({"error": e.public}), 429
+    db.update_check(cid, status="queued", step="Waiting to dig deeper", error="")
+    pipeline.submit(("deeper", cid))
+    return jsonify({"ok": True, "id": cid})
+
+
 @bp.route("/api/check/<cid>/retry", methods=["POST"])
 def retry(cid):
     _require()
@@ -484,8 +503,8 @@ def retry(cid):
     body = request.get_json(silent=True) or {}
     want = str(body.get("pipeline") or (check.get("data") or {}).get("pipeline") or "")
     new_id = db.create_check(check["url"], check["clean_url"], check["platform"], via=check.get("via", "app"))
-    if want == "0.7":  # "Run again with 0.7": test the new research on a video already checked
-        db.merge_check_data(new_id, pipeline="0.7")
+    if want in ("0.7", "quick"):  # "Run again with 0.7": test the new research on a video already checked
+        db.merge_check_data(new_id, pipeline=want)
     db.merge_check_data(cid, retried_as=new_id)
     pipeline.submit(("check", new_id))
     db.set_archived(cid, True)  # the new check replaces this one in the list; it stays in the archive
