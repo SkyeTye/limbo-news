@@ -27,7 +27,11 @@ reel = {"post": {"data": {"xdt_shortcode_media": {"id": "3", "is_video": True, "
         "video_url": "https://cdn.example.com/r.mp4"}}}}
 real_settle = capture._settle
 for name, data, want in [("single", single, ["https://cdn.example.com/a.jpg"]),
-                         ("carousel", carousel, ["https://cdn.example.com/1.jpg", "https://cdn.example.com/3.jpg"]),
+                         ("carousel", carousel, ["https://cdn.example.com/1.jpg", "https://cdn.example.com/2.jpg", "https://cdn.example.com/3.jpg"]),
+                         ("carousel_media", {"post": {"data": {"xdt_shortcode_media": {"id": "4", "carousel_media": [
+                             {"image_versions2": {"candidates": [{"url": "https://cdn.example.com/c1.jpg"}]}},
+                             {"image_versions2": {"candidates": [{"url": "https://cdn.example.com/c2.jpg"}]}}]}}}},
+                          ["https://cdn.example.com/c1.jpg", "https://cdn.example.com/c2.jpg"]),
                          ("reel", reel, [])]:
     capture._settle = lambda tasks, d=data: (d, {})
     got = capture._instagram("https://www.instagram.com/p/X")
@@ -82,5 +86,44 @@ content, picked = extract.build_content(packet)
 text = content[-1]["text"]
 check("photo post by @b" in text and "Text in the pictures counts as on-screen text" in text, "claim step is told it's a photo post")
 check(any(b.get("type") == "image" for b in content), "the picture is sent to the claim step")
+
+print("no video to download: read the cover")
+capture.requests.get = lambda *a, **k: Resp()
+capture.lookup = lambda url: {"found": True, "handle": "@b", "caption": "cap", "images": [], "cover_url": "https://cdn.example.com/c.jpg",
+                              "video_url": "https://cdn.example.com/v.mp4", "segments": [], "comments": [], "errors": {}}
+capture.download = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("403"))
+capture.ytdlp_fetch = lambda *a: (_ for _ in ()).throw(RuntimeError("login required"))
+packet = capture.capture("https://www.instagram.com/reel/X", os.path.join(TMP, "frames3"))
+check(len(packet["frames"]) == 1 and packet["photos"], "the cover becomes a frame when the video can't be had")
+check(any("cover picture" in w for w in packet["warnings"]), "and the check says so")
+capture.requests.get = real_get
+
+print("heic-style fallback: Pillow decodes what ffmpeg can't")
+bad = os.path.join(TMP, "pic.bin")
+from PIL import Image
+Image.new("RGB", (40, 20), "red").save(bad, "PNG")
+real_run = capture._run
+capture._run = lambda *a, **k: (1, "unsupported")
+out = os.path.join(TMP, "pic.jpg")
+check(capture.to_jpeg(bad, out) and open(out, "rb").read(2) == b"\xff\xd8", "Pillow fallback writes a JPEG")
+capture._run = real_run
+
+print("no speech: every frame goes to the claim step")
+many = [{"t": float(i), "name": f"f{i}", "jpeg": b"\xff\xd8"} for i in range(16)]
+_, picked = extract.build_content({"platform": "IG", "frames": many, "transcript": "", "caption": ""})
+check(len(picked) == 16, "16 of 16 frames sent when there is no transcript")
+_, picked = extract.build_content({"platform": "IG", "frames": many, "transcript": "[0:01] hi", "caption": ""})
+check(len(picked) == extract.EXTRACT_FRAMES, "a sample when there is speech")
+
+print("text-on-screen video: denser, sharper frames")
+vid = os.path.join(TMP, "cards.mp4")
+code, _ = capture._run([capture.ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=gray:s=1280x720:d=6",
+    "-vf", "drawtext=text='%{eif\\:floor(t/2)\\:d}':fontsize=60:x=100:y=100", "-y", vid], 60)
+if code == 0:
+    fr, _ = capture.extract_frames(vid, 6.0, os.path.join(TMP, "d"), text_mode=True)
+    w = capture._run([capture.ffmpeg_bin(), "-hide_banner", "-i", os.path.join(TMP, "d", fr[0]["name"])], 30)[1]
+    check("960x540" in w, "text mode frames are 960 px wide")
+else:
+    print("  (skipped: this ffmpeg has no drawtext)")
 
 print(f"\nall {ok} checks passed")

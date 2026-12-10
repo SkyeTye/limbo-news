@@ -12,3 +12,4 @@ pypdf>=4.0.0
 # Check backgrounds (design: Wrapped-style ripple)
 numpy>=1.26
 Pillow>=10.0
+pillow-heif>=0.16  # Instagram sometimes sends HEIC pictures

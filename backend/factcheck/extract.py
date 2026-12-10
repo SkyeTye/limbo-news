@@ -69,7 +69,9 @@ def build_content(packet):
              + (f", posted {packet['posted_at']}" if packet.get("posted_at") else "")
              + (f", {stamp(packet['duration'])} long." if packet.get("duration") else ".")]
     content = []
-    frames = _pick_frames(packet.get("frames") or [], EXTRACT_FRAMES)
+    # No speech means the message is in the pictures: send every frame (at most MAX_FRAMES), not a sample.
+    cap = EXTRACT_FRAMES if (packet.get("transcript") or "").strip() else config.MAX_FRAMES
+    frames = _pick_frames(packet.get("frames") or [], cap)
     if frames and packet.get("photos"):
         lines.append(f"This is a photo post, not a video. You are given its {len(frames)} pictures, in order, labeled 0:00, 0:01 and so on by position. "
                      "Text in the pictures counts as on-screen text.")

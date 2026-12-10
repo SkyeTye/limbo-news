@@ -175,8 +175,15 @@ def _instagram(url):
     cap_edges = ((m.get("edge_media_to_caption") or {}).get("edges") or [{}])
     text = " ".join(t.get("text", "") for t in (out.get("transcript") or {}).get("transcripts") or [] if t)
     # A photo post (one image or a carousel) has no video: keep the pictures so their text gets read.
+    # A video slide gives its still: text-on-screen carousels often mix the two.
     kids = [e.get("node") or {} for e in (m.get("edge_sidecar_to_children") or {}).get("edges") or []]
-    images = [k.get("display_url") for k in kids if k.get("display_url") and not k.get("is_video")]
+    images = [k.get("display_url") for k in kids if k.get("display_url")]
+    if not images:  # the newer API shape
+        for k in m.get("carousel_media") or p.get("carousel_media") or []:
+            cands = (k.get("image_versions2") or {}).get("candidates") or []
+            u = _first(k.get("display_url"), (cands[0] or {}).get("url") if cands else None)
+            if u:
+                images.append(u)
     if not images and not m.get("is_video") and not m.get("video_url") and m.get("display_url"):
         images = [m["display_url"]]
     return {
@@ -404,6 +411,39 @@ def download(url, tmpdir, referer=""):
     return path
 
 
+IMAGE_ACCEPT = "image/jpeg,image/png,image/webp;q=0.9,*/*;q=0.5"
+
+
+def _image_headers(referer=""):
+    return {"user-agent": UA, "accept": IMAGE_ACCEPT, **({"referer": referer} if referer else {})}
+
+
+def _heif():
+    """Let Pillow open HEIC pictures, when pillow-heif is installed."""
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        pass
+
+
+def to_jpeg(raw, out, side=1568):
+    """Any picture -> JPEG at most `side` px. ffmpeg first, then Pillow (with HEIC support if pillow-heif is installed)."""
+    code, _ = _run([ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-i", raw, "-frames:v", "1",
+                    "-vf", f"scale={side}:{side}:force_original_aspect_ratio=decrease", "-q:v", "3", "-y", out], 30)
+    if code == 0 and os.path.exists(out) and os.path.getsize(out) > 0:
+        return True
+    try:
+        from PIL import Image
+        _heif()
+        im = Image.open(raw).convert("RGB")
+        im.thumbnail((side, side))
+        im.save(out, "JPEG", quality=88)
+        return True
+    except Exception:
+        return False
+
+
 def fetch_images(urls, out_dir, tmpdir, referer=""):
     """A photo post's pictures as frames (JPEG, at most 1568 px a side), labeled 0:00, 0:01... by position."""
     frames = []
@@ -412,7 +452,7 @@ def fetch_images(urls, out_dir, tmpdir, referer=""):
             continue
         raw = os.path.join(tmpdir, f"photo_{i:02d}")
         try:
-            with requests.get(url, headers={"user-agent": UA, **({"referer": referer} if referer else {})}, stream=True, timeout=30) as r:
+            with requests.get(url, headers=_image_headers(referer), stream=True, timeout=30) as r:
                 if not r.ok or re.search(r"text/html|application/json", r.headers.get("content-type", "")):
                     continue
                 total = 0
@@ -426,9 +466,7 @@ def fetch_images(urls, out_dir, tmpdir, referer=""):
             continue
         name = f"frame_{i:02d}_{i * 100:06d}.jpg"
         out = os.path.join(out_dir, name)
-        code, _ = _run([ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-i", raw, "-frames:v", "1",
-                        "-vf", "scale=1568:1568:force_original_aspect_ratio=decrease", "-q:v", "3", "-y", out], 30)
-        if code == 0 and os.path.exists(out):
+        if to_jpeg(raw, out):
             with open(out, "rb") as f:
                 frames.append({"t": float(i), "name": name, "jpeg": f.read()})
     return frames
@@ -478,15 +516,18 @@ def pick_times(dur, cuts, max_frames=config.MAX_FRAMES):
     return sorted(set(chosen))[:max_frames]
 
 
-def extract_frames(path, duration, out_dir):
+def extract_frames(path, duration, out_dir, text_mode=False):
+    """text_mode: a video with no speech, so the words are on screen. A new caption card on the same
+    background barely moves the picture, so cuts are found at a lower threshold and frames are sharper."""
     os.makedirs(out_dir, exist_ok=True)
-    cuts = scene_cuts(path) if duration <= config.MAX_VIDEO_SECONDS else []
+    cuts = scene_cuts(path, 0.08 if text_mode else 0.3) if duration <= config.MAX_VIDEO_SECONDS else []
+    width, q = (960, 3) if text_mode else (640, 5)
     frames = []
     for i, t in enumerate(pick_times(duration, cuts)):
         name = f"frame_{i:02d}_{int(t * 100):06d}.jpg"
         fp = os.path.join(out_dir, name)
         code, _ = _run([ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", path, "-frames:v", "1",
-                        "-vf", "scale='min(640,iw)':-2", "-q:v", "5", "-y", fp], 30)
+                        "-vf", f"scale='min({width},iw)':-2", "-q:v", str(q), "-y", fp], 30)
         if code == 0 and os.path.exists(fp) and os.path.getsize(fp) > 800:
             with open(fp, "rb") as f:
                 frames.append({"t": t, "name": name, "jpeg": f.read()})
@@ -547,6 +588,7 @@ def make_background(image_bytes, frames_dir, on_update, cover=False):
         if cover:
             from PIL import Image
             import io
+            _heif()
             im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
             im.thumbnail((720, 720))
             im.save(os.path.join(frames_dir, "cover.jpg"), "JPEG", quality=85)
@@ -570,7 +612,7 @@ def make_background(image_bytes, frames_dir, on_update, cover=False):
 
 def fetch_cover(cover_url, referer=""):
     try:
-        r = requests.get(cover_url, headers={"user-agent": UA, **({"referer": referer} if referer else {})}, timeout=10)
+        r = requests.get(cover_url, headers=_image_headers(referer), timeout=10)
         if r.status_code == 200 and len(r.content) < 15_000_000:
             return r.content
     except Exception:
@@ -633,7 +675,10 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
                 try:
                     video = download(post["video_url"], tmpdir, referer=url)
                 except Exception as e:
-                    warnings.append(f"The video file could not be downloaded ({str(e)[:90]}).")
+                    try:  # some CDNs refuse a referer from another site
+                        video = download(post["video_url"], tmpdir)
+                    except Exception:
+                        warnings.append(f"The video file could not be downloaded ({str(e)[:90]}).")
 
         photos = bool(post.get("images")) and not video
         if not video and not photos and platform != "WEB":
@@ -652,6 +697,11 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
             except Exception as e:
                 if not post.get("found"):
                     warnings.append(f"The video could not be fetched ({str(e)[:120]}). It may be private, deleted, or need a login.")
+
+        if not video and not photos and post.get("found") and post.get("cover_url"):
+            # No video to watch: its cover still often carries the headline or on-screen text.
+            post["images"], photos = [post["cover_url"]], True
+            warnings.append("The video could not be downloaded, so only its cover picture, caption and transcript were read.")
 
         duration = post.get("duration") or 0
         frames = []
@@ -693,6 +743,20 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
                     raise
                 except Exception as e:
                     warnings.append(f"The audio could not be transcribed ({str(e)[:90]}).")
+        if video and not segments and frames:
+            # No speech: the message is on screen. Look again, closer, so every caption card is caught.
+            progress("Reading the text on screen")
+            dense_dir = os.path.join(tmpdir, "dense")
+            dense, _ = extract_frames(video, duration, dense_dir, text_mode=True)
+            if dense:
+                for old in frames:
+                    try:
+                        os.remove(os.path.join(frames_dir, old["name"]))
+                    except OSError:
+                        pass
+                for f in dense:
+                    shutil.move(os.path.join(dense_dir, f["name"]), os.path.join(frames_dir, f["name"]))
+                frames = dense
 
         return {
             "found": bool(post.get("found")),
