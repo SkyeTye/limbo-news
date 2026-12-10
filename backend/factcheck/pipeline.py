@@ -162,7 +162,8 @@ def run_check(check_id):
                 check_id, "capture", inp={"url": check["url"]},
                 settings={"max_frames": config.MAX_FRAMES, "max_video_seconds": config.MAX_VIDEO_SECONDS,
                           "post_lookup": bool(config.scrape_key()), "transcriber": bool(config.groq_key())}) as st:
-            packet = capture.capture(check["url"], frames_dir(check_id), progress=step, on_update=early)
+            packet = capture.capture(check["url"], frames_dir(check_id), progress=step, on_update=early,
+                                     hint=(check.get("data") or {}).get("dm_media"))
             frames_meta = [{"t": f["t"], "name": f["name"]} for f in packet["frames"]]
             st.rule("has_content", bool(packet["transcript"] or packet["caption"] or packet["frames"]))
             st.rule("transcript_found", bool(packet["transcript"]), packet.get("transcript_source") or "")
@@ -323,7 +324,8 @@ def run_check_07(check_id):
                 check_id, "capture", inp={"url": check["url"]},
                 settings={"max_frames": config.MAX_FRAMES, "max_video_seconds": config.MAX_VIDEO_SECONDS,
                           "post_lookup": bool(config.scrape_key()), "transcriber": bool(config.groq_key())}) as st:
-            packet = capture.capture(check["url"], frames_dir(check_id), progress=step, on_update=early)
+            packet = capture.capture(check["url"], frames_dir(check_id), progress=step, on_update=early,
+                                     hint=(check.get("data") or {}).get("dm_media"))
             frames_meta = [{"t": f["t"], "name": f["name"]} for f in packet["frames"]]
             st.rule("has_content", bool(packet["transcript"] or packet["caption"] or packet["frames"]))
             st.rule("transcript_found", bool(packet["transcript"]), packet.get("transcript_source") or "")

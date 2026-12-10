@@ -20,7 +20,7 @@ from datetime import timedelta
 
 from flask import Blueprint, abort, g, jsonify, make_response, request, send_file, send_from_directory, session
 
-from . import budget, capture, config, db, followup, pipeline, research, share, steplog
+from . import budget, capture, config, db, followup, instagram, pipeline, research, share, steplog
 
 bp = Blueprint("factcheck", __name__)
 _fails = defaultdict(deque)
@@ -38,6 +38,7 @@ def register(app, research_queue=None, storage=None):
                       PERMANENT_SESSION_LIFETIME=timedelta(days=120))
     app.register_blueprint(bp)
     pipeline.start_worker()
+    instagram.start()
 
 
 # ---------- auth ----------
@@ -701,4 +702,94 @@ def app_invite_revoke(iid):
     _require_web()
     if not db.revoke_invite(iid):
         abort(404)
+    return jsonify({"ok": True})
+
+
+# ---------- Instagram: send Limbo a post in a DM to check it ----------
+
+def _origin():
+    origin = request.host_url.rstrip("/")
+    if request.headers.get("X-Forwarded-Proto") == "https" or os.environ.get("RAILWAY_ENVIRONMENT"):
+        origin = origin.replace("http://", "https://", 1)
+    return origin
+
+
+def start_from_dm(url, hint, invite_id):
+    """A check for a post sent in a DM. Returns (check_id, status, message for the sender)."""
+    url = capture.clean_url(url)
+    existing = db.find_check_by_url(url)
+    if existing and existing["status"] in ("queued", "running"):
+        return existing["id"], existing["status"], "Already checking this one. I'll send the answer here when it's done."
+    if existing and existing["status"] in ("done", "partial") and share.finding_of(_check_with_claims(existing["id"])):
+        return existing["id"], existing["status"], ""
+    budget.ensure_ai()
+    cid = db.create_check(url, url, capture.platform_of(url), via="instagram")
+    db.merge_check_data(cid, pipeline="0.7", **({"by": invite_id} if invite_id else {}),
+                        **({"dm_media": hint} if hint else {}))
+    pipeline.submit(("check", cid))
+    return cid, "queued", "Got it. Checking now. I'll send the answer here in a few minutes."
+
+
+@bp.route("/api/instagram/webhook", methods=["GET"])
+def ig_verify():
+    """Meta checks the webhook address once, when it's set up in the app dashboard."""
+    tok = instagram.verify_token()
+    if (request.args.get("hub.mode") == "subscribe" and tok
+            and hmac.compare_digest(request.args.get("hub.verify_token") or "", tok)):
+        return request.args.get("hub.challenge") or "", 200
+    abort(403)
+
+
+@bp.route("/api/instagram/webhook", methods=["POST"])
+def ig_webhook():
+    if not instagram.enabled():
+        return jsonify({"error": "Instagram isn't set up (IG_APP_SECRET, IG_ACCESS_TOKEN)."}), 503
+    raw = request.get_data()
+    if not instagram.signature_ok(raw, request.headers.get("X-Hub-Signature-256", "")):
+        abort(403)
+    payload, origin = instagram.parse(raw), _origin()
+
+    def work():
+        try:
+            instagram.handle_delivery(payload, origin, start_from_dm)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    if os.environ.get("IG_WEBHOOK_SYNC") == "1":  # tests
+        work()
+    else:  # answer Meta right away; the replies go out on their own
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+    return "ok", 200
+
+
+@bp.route("/api/app/instagram")
+def app_instagram():
+    """Whether this tester's Instagram is linked, and Limbo's @name to send posts to."""
+    _require()
+    d = _app_device()
+    ln = instagram.link_for_invite(d["invite_id"]) if d else None
+    return jsonify({"on": instagram.enabled(), "handle": instagram.handle(), "linked": bool(ln),
+                    "username": (ln or {}).get("username", "")})
+
+
+@bp.route("/api/app/instagram/code", methods=["POST"])
+def app_instagram_code():
+    """A one-time code the tester DMs to Limbo's Instagram, which ties that Instagram to them."""
+    _require()
+    d = _app_device()
+    if not d:
+        return jsonify({"error": "Link Instagram from the app."}), 400
+    if not instagram.enabled():
+        return jsonify({"error": "Instagram isn't set up on the server yet."}), 503
+    return jsonify({"ok": True, "code": instagram.new_link_code(d["invite_id"]), "handle": instagram.handle(),
+                    "minutes": instagram.LINK_CODE_MINUTES})
+
+
+@bp.route("/api/app/instagram/unlink", methods=["POST"])
+def app_instagram_unlink():
+    _require()
+    d = _app_device()
+    if d:
+        instagram.unlink(d["invite_id"])
     return jsonify({"ok": True})

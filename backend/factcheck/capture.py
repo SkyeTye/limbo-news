@@ -578,10 +578,11 @@ def fetch_cover(cover_url, referer=""):
     return None
 
 
-def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: None):
+def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: None, hint=None):
     """Returns the evidence packet. Never raises for partial failures; they go in warnings.
     on_update(...) is called as soon as each piece is known (creator, caption, transcript),
-    so the phone can show the transcript before the video has been watched."""
+    so the phone can show the transcript before the video has been watched.
+    hint: what an Instagram DM carried ({"video_url", "images", "caption"}), used when the lookup has no video."""
     warnings = []
     platform = platform_of(url)
     post = {"found": False, "segments": [], "comments": [], "errors": {}}
@@ -609,6 +610,20 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
             has_background = bool(raw) and make_background(raw, frames_dir, on_update, cover=True)
         else:
             has_background = False
+
+        hint = hint or {}
+        if hint and not post.get("video_url") and not post.get("images"):
+            # The DM itself carries the file, so a failed lookup still gets checked.
+            if hint.get("video_url"):
+                post["video_url"] = hint["video_url"]
+            elif hint.get("images"):
+                post["images"] = list(hint["images"])
+            if not post.get("caption") and hint.get("caption"):
+                post["caption"] = hint["caption"]
+                on_update(caption=hint["caption"][:6000])
+            if not post.get("found") and (post.get("video_url") or post.get("images")):
+                post["found"] = True
+                warnings = [w for w in warnings if not w.startswith("The post lookup failed")]
 
         if post.get("video_url"):
             progress("Downloading the video")
