@@ -52,7 +52,7 @@ tracer.web_search = fake_search
 vid = os.path.join(TMP, "v.mp4")
 subprocess.run([capture.ffmpeg_bin(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=360x640:d=10", "-pix_fmt", "yuv420p", vid], check=True)
 TRANSCRIPT = "[0:02] A Stanford study shows 70% of teens\n[0:04] are addicted to their phones.\n[0:06] Parents need to wake up.\n[0:08] Screen time has doubled since 2019."
-def fake_capture(url, frames_dir, progress=lambda s: None, on_update=lambda **kw: None):
+def fake_capture(url, frames_dir, progress=lambda s: None, on_update=lambda **kw: None, hint=None):
     on_update(creator="@phonefacts", posted_at="2026-10-20", caption="Wake up parents #screentime", transcript=TRANSCRIPT)
     frames, _ = capture.extract_frames(vid, 10, frames_dir)
     return {"found": True, "platform": "TT", "creator": "@phonefacts", "title": "", "caption": "Wake up parents #screentime",
@@ -387,7 +387,8 @@ pipeline.submit = lambda job: None  # don't run it
 d = cl.post("/api/check", json={"url": "https://www.tiktok.com/@old/video/5"}).get_json()
 expect(d.get("duplicate"), "the same video without 0.7 is a duplicate")
 d = cl.post("/api/check", json={"url": "https://www.tiktok.com/@old/video/5", "pipeline": "0.7"}).get_json()
-expect(not d.get("duplicate") and db.get_check(d["id"])["data"]["pipeline"] == "0.7", "asking for 0.7 runs it on an already-checked video")
+expect(not d.get("duplicate") and db.get_check(d["id"])["data"]["pipeline"] == "quick",
+       "older app builds asking for 0.7 get the quick check (SOP 0.8: the full research is Dig deeper)")
 d = cl.post(f"/api/check/{old}/retry", json={"pipeline": "0.7"}).get_json()
 expect(db.get_check(d["id"])["data"]["pipeline"] == "0.7", "Run again with 0.7")
 db.update_check(d["id"], status="done")  # a retry while the last one still runs would just reopen it

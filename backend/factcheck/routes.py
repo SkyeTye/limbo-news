@@ -194,7 +194,9 @@ def create():
         origin = origin.replace("http://", "https://", 1)
     force = bool(body.get("force"))
     want = str(body.get("pipeline") or "")
-    want = want if want in ("0.7", "quick") else ""
+    # SOP 0.8: a new check is always the quick check. Older app builds still ask for "0.7"; the full research is
+    # now Dig deeper, on a finished quick check. "0.7" stays available for "Run again with 0.7" (retry).
+    want = "quick" if want in ("0.7", "quick") else ""
     existing = db.find_check_by_url(url)
     if existing and existing["status"] in ("queued", "running"):  # never two runs of the same post at once
         return jsonify({"ok": True, "id": existing["id"], "duplicate": True, "open_url": f"{origin}/check/{existing['id']}",
