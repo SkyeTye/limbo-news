@@ -210,6 +210,27 @@ def verdict_color(check):
     return "#%02x%02x%02x" % tuple(round(c * 255) for c in colorsys.hsv_to_rgb(best[0], .30, 1.0))
 
 
+def glow(check):
+    """Four colors from the body of the check's gradient, darkest first, for the page's header glow.
+    The web page draws the glow with CSS gradients so it stays sharp at any size."""
+    data = check.get("data") or {}
+    stops = [s for s in ((data.get("ripple") or {}).get("stops") or []) if isinstance(s, list) and len(s) == 2]
+    stops = stops or [s for s in data.get("palette") or [] if isinstance(s, list) and len(s) == 2]
+    body = [h for p, h in sorted(stops) if .2 <= (p or 0) <= .9 and len((h or "").lstrip("#")) == 6]
+    if len(body) < 4:
+        return ["#1d1430", "#3a2a55", "#7a4fb0", "#d9a2ff"]
+    pick = [body[round(i * (len(body) - 1) / 3)] for i in range(4)]
+    return ["#" + h.lstrip("#") for h in pick]
+
+
+def _tally(parts):
+    """How the parts came out, counted: [{"n": 2, "word": "Not true", "color": ..., "first": 1}]."""
+    out = {}
+    for i, p in enumerate(parts, 1):
+        out.setdefault(p["word"], {"n": 0, "word": p["word"], "color": p["color"], "first": i})["n"] += 1
+    return list(out.values())
+
+
 def _year(d):
     d = (d or "").strip()
     return d[:4] if d[:4].isdigit() else d
@@ -266,8 +287,8 @@ def view(check, token, origin):
         "handle": handle(check), "platform": platform(check), "posted": posted, "post_url": check.get("url") or "",
         "claim": (claim.get("claim") or "").strip(), "headline": iit["headline"].strip(),
         "headline_size": "l" if len(iit["headline"]) <= 40 else "m" if len(iit["headline"]) <= 70 else "s",
-        "parts_line": parts_line(iit.get("parts") or []), "parts": parts,
-        "verdict_color": verdict_color(check), "accent": accent(check),
+        "parts_line": parts_line(iit.get("parts") or []), "parts": parts, "tally": _tally(parts),
+        "verdict_color": verdict_color(check), "accent": accent(check), "glow": glow(check),
         "started": started, "who": who, "trail": trail, "origin_source": trail[-1] if trail else None,
         "changed": [c.get("note", "") for c in f.get("what_changed") or [] if c.get("note")],
         "settle": settle, "sources": sources, "keep_asking": [q for q in f.get("keep_asking") or [] if q],

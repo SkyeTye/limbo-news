@@ -64,13 +64,15 @@ expect("og:image" in body and "/card.png" in body, "the page has a preview image
 expect("<b>shows</b>" not in body and "&lt;b&gt;" in body, "text from the check is escaped")
 expect("javascript:" not in body, "only web links are shown")
 expect("noindex" in p.headers.get("X-Robots-Tag", ""), "search engines skip shared pages")
-expect('id="verdict"' in body and 'id="evidence"' in body and "Search the sources" in body and "Ask a follow-up" in body,
-       "the page has both sides and both boxes")
+expect('id="answer"' in body and 'id="sources"' in body and "Search the sources" in body and "Is it true?" in body,
+       "the page has the answer, its sections and source search")
 expect(anon.get("/s/font/archivo.ttf").status_code == 200, "the page's fonts load")
 expect(anon.get("/s/font/..%2Fdb.py").status_code == 404 and anon.get("/s/font/other.ttf").status_code == 404, "only the listed fonts are served")
 expect(anon.get("/css/shared.css").status_code == 200 and anon.get("/js/shared.js").status_code == 200, "the page's style and script load")
 expect(share.verdict_color({"data": {"palette": [[0, "#141414"], [.5, "#4057da"]]}}).startswith("#"), "the verdict takes a color from the glow")
 expect(share.verdict_color({"data": {}}) == "#f0e2ff", "without a glow the verdict is near white")
+expect(len(share.glow({"data": {}})) == 4 and len(share.glow({"data": {"palette": [[i / 7, "#%02x2040" % (i * 30)] for i in range(8)]}})) == 4,
+       "the header glow always has four colors")
 
 img = anon.get(path + "/card.png")
 expect(img.status_code == 200 and img.mimetype == "image/png", "the card is a PNG")
