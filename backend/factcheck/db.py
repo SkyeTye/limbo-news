@@ -269,6 +269,24 @@ create table if not exists share_links (
   check_id text not null unique,
   created_at text not null
 );
+-- Claim memory (SOP 0.8): one row per finished check's claim, so the same claim isn't researched from zero,
+-- and later, so the branches of a claim (where it started, how it changed) can be drawn.
+create table if not exists claim_memory (
+  id integer primary key autoincrement,
+  check_id text not null unique,
+  claim text not null,
+  words text default '',                    -- the claim's key words, lowercased, for matching
+  origin_name text default '',
+  origin_url text default '',
+  origin_date text default '',
+  origin_status text default '',
+  trick text default '',
+  changed text default '[]',                -- [{type, note}]: how the video's version differs
+  source_ids text default '[]',             -- the sources its passages came from
+  video_url text default '',
+  creator text default '',
+  created_at text not null
+);
 """
 
 FTS = """
@@ -1013,3 +1031,43 @@ def read_urls_for(check_id):
         if u and u not in urls:
             urls.append(u)
     return urls
+
+
+# ---------- claim memory (SOP 0.8) ----------
+
+_STOP = set("the a an and or of to in on for is are was were be been it its this that with by as at from has have had not no "
+            "but they their them he she his her we our you your i about over than more most just".split())
+
+
+def claim_words(text):
+    import re as _re
+    return sorted({w for w in _re.findall(r"[a-z0-9$%][a-z0-9$%.,']*", (text or "").lower().replace(",", "")) if w not in _STOP and len(w) > 1})
+
+
+def remember_claim(check_id, claim, origin_name="", origin_url="", origin_date="", origin_status="", trick="", changed=None,
+                   source_ids=None, video_url="", creator=""):
+    with conn() as c:
+        c.execute("insert or replace into claim_memory (check_id, claim, words, origin_name, origin_url, origin_date, origin_status, trick,"
+                  " changed, source_ids, video_url, creator, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (check_id, claim, " ".join(claim_words(claim)), origin_name, origin_url, origin_date, origin_status, trick,
+                   _dump(changed or []), _dump(source_ids or []), video_url, creator, now()))
+
+
+def similar_claims(text, min_overlap=0.6, limit=3, exclude_check=""):
+    """Earlier checks of (nearly) the same claim: most of the key words match."""
+    mine = set(claim_words(text))
+    if not mine:
+        return []
+    with conn() as c:
+        rows = [dict(r) for r in c.execute("select * from claim_memory where check_id != ? order by id desc limit 2000",
+                                           (exclude_check,)).fetchall()]
+    out = []
+    for r in rows:
+        theirs = set((r.get("words") or "").split())
+        if not theirs:
+            continue
+        overlap = len(mine & theirs) / max(len(mine), len(theirs))
+        if overlap >= min_overlap:
+            r["changed"], r["source_ids"], r["overlap"] = _load(r.get("changed"), []), _load(r.get("source_ids"), []), round(overlap, 2)
+            out.append(r)
+    return sorted(out, key=lambda r: -r["overlap"])[:limit]

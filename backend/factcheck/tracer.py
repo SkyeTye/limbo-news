@@ -702,6 +702,8 @@ HOW TO WORK
 7. Before calling anything the origin, run search_earlier with a date just before its publication date, to look for an earlier appearance. If you find one, follow it.
 8. Stop at the origin, a source that cites nothing, a loop, a dead end, or the end of the budget. Then call complete_trace.
 9. If a page loads with almost no readable text, look for another copy: the PDF, a search for the exact title, a database, or archive_lookup.
+10. Self-reported figures (SOP 0.8): when a number's only source is the person or group who benefits from it (their own newsletter, post or press release), that is the bottom of the chain. Record it as their own post and stop. Say plainly that we found no independent tally.
+11. Paywalls (SOP 0.8): a page behind a paywall or login is out of reach. Try archive_lookup once, then move on. Don't keep looking for copies.
 
 THE COMPARE LINE
 Did a number change, the scope widen, a hedge ("may", "some") disappear, old data get presented as new, correlation become causation, a quote get clipped, the speaker get swapped, the clip come from a different event, or one study get picked over many? Use mutation "none" if it matches.

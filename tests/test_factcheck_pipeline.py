@@ -8,7 +8,8 @@ import itertools, json, os, re, subprocess, sys, tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 TMP = tempfile.mkdtemp(prefix="fc-pipe-")
-os.environ.update(DATA_DIR=TMP, FACTCHECK_PASSWORD="test-password-123", BUDGET_OFF="1", ANTHROPIC_API_KEY="test")
+os.environ.update(DATA_DIR=TMP, FACTCHECK_PASSWORD="test-password-123", BUDGET_OFF="1", ANTHROPIC_API_KEY="test",
+                  FACTCHECK_PIPELINE="0.6.1")  # this file tests the 0.6.1 flow; new checks default to the quick check (SOP 0.8)
 
 import threading, time
 from anthropic.types import Message, ToolUseBlock, Usage

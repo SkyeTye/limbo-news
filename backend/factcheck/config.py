@@ -45,7 +45,7 @@ OPUS_RETRY = _flag("FACTCHECK_OPUS_RETRY", True)  # the retry on/off switch (nam
 # Which research process new checks use: "0.6.1" (Part 1 only) or "0.7" (both parts, 11 steps).
 # A check can also ask for one ("pipeline" when it's created), so 0.7 can be tested while 0.6.1 stays live.
 VERSION_07 = "0.7.2"
-PIPELINE = os.environ.get("FACTCHECK_PIPELINE", "0.6.1")
+PIPELINE = os.environ.get("FACTCHECK_PIPELINE", "quick")
 # The strong baseline: generous budgets and strong models first, then trimmed with tests.
 SCREEN_MODEL = os.environ.get("FACTCHECK_SCREEN_MODEL", "claude-haiku-5-5")     # 2 · read on-screen text
 FIND_MODEL = os.environ.get("FACTCHECK_FIND_MODEL", "claude-sonnet-5-5")        # 3 · find the claim
@@ -68,6 +68,47 @@ FOLLOWUP_MODEL = os.environ.get("FACTCHECK_FOLLOWUP_MODEL", "claude-sonnet-5-5")
 FOLLOWUP_READS = int(_num("FACTCHECK_FOLLOWUP_READS", 6))
 FOLLOWUP_SEARCHES = int(_num("FACTCHECK_FOLLOWUP_SEARCHES", 4))
 FOLLOWUP_CAP_USD = _num("FACTCHECK_FOLLOWUP_CAP_USD", 0.40)  # one research round wraps up near this
+
+# ---------- SOP 0.8: the quick check (docs/fact-check/sop-v0.8.md) ----------
+# The quick lane searches and reads in parallel, in one pass, then thinks once. Dig deeper runs the 0.7 steps.
+# "quick" is what new checks use unless a check asks for "0.7" (FACTCHECK_PIPELINE still sets the default).
+VERSION_QUICK = "0.8.0"
+QUICK_SEARCHES = int(_num("FACTCHECK_QUICK_SEARCHES", 6))      # searches, all run at once
+QUICK_PAGES = int(_num("FACTCHECK_QUICK_PAGES", 7))            # pages fetched at once
+QUICK_FETCH_SECONDS = _num("FACTCHECK_QUICK_FETCH_SECONDS", 15)  # a page slower than this is skipped
+QUICK_PAGE_CHARS = int(_num("FACTCHECK_QUICK_PAGE_CHARS", 5000))  # how much of each page the reader sees
+QUICK_CAP_USD = _num("FACTCHECK_QUICK_CAP_USD", 0.15)          # one quick check stops its paid steps past this
+QUICK_MODELS = {  # steps shared with 0.7 run on these models in the quick lane
+    "PLAN_MODEL": os.environ.get("FACTCHECK_QUICK_PLAN_MODEL", "claude-sonnet-5-5"),
+    "READ_MODEL": os.environ.get("FACTCHECK_QUICK_READ_MODEL", "claude-sonnet-5-5"),
+    "JUDGE_MODEL": os.environ.get("FACTCHECK_QUICK_JUDGE_MODEL", "claude-sonnet-5-5"),
+    "SUPPORT_MODEL": os.environ.get("FACTCHECK_QUICK_SUPPORT_MODEL", "claude-haiku-5-5"),
+    "POINT_MODEL": os.environ.get("FACTCHECK_QUICK_POINT_MODEL", "claude-sonnet-5-5"),
+    "WRITE_MODEL": os.environ.get("FACTCHECK_QUICK_WRITE_MODEL", "claude-sonnet-5-5"),
+    "STRONG_EFFORT": None,
+}
+
+import threading as _threading
+from contextlib import contextmanager as _contextmanager
+_lane = _threading.local()
+
+
+def m(name):
+    """A model (or effort) setting for the step running now: the quick lane's own when a quick check is running."""
+    if getattr(_lane, "quick", False) and name in QUICK_MODELS:
+        return QUICK_MODELS[name]
+    return globals()[name]
+
+
+@_contextmanager
+def quick_lane():
+    prev = getattr(_lane, "quick", False)
+    _lane.quick = True
+    try:
+        yield
+    finally:
+        _lane.quick = prev
+
 
 # Budgets per claim. The central claim gets the full budget, claims 2 and 3 get less.
 MAX_CLAIMS = 1  # v0.6: one central claim per video

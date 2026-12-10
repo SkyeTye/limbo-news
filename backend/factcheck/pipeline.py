@@ -4,10 +4,12 @@ database as it goes, so the phone shows claims first and verdicts as they land."
 import os
 import queue
 import threading
+import contextlib
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from . import budget, capture, config, db, extract, research, steplog, tracer, web
+from . import quick as qk
 
 steplog.define({
     "daily_limit": ("Within the daily check limit.", "code"),
@@ -81,6 +83,8 @@ def _worker():
                 run_single_claim(job[1], job[2])
             elif job[0] == "finish":
                 finish_check_07(job[1])
+            elif job[0] == "deeper":
+                dig_deeper(job[1])
         except Exception:
             traceback.print_exc()
         finally:
@@ -123,6 +127,9 @@ def run_check(check_id):
         return
     if pipeline_of(check) == "0.7":
         return run_check_07(check_id)
+    if pipeline_of(check) == "quick":
+        with config.quick_lane():
+            return run_check_07(check_id, quick=True)
     warnings = []
 
     def step(s):
@@ -277,7 +284,8 @@ def _models_07():
             "point": config.POINT_MODEL, "write": config.WRITE_MODEL, "effort": config.STRONG_EFFORT}
 
 
-def run_check_07(check_id):
+def run_check_07(check_id, quick=False):
+    """quick (SOP 0.8): the same steps 1 to 4, then the quick research (quick.py) instead of steps 5 to 7."""
     check = db.get_check(check_id)
     warnings = []
     claim_id = None
@@ -302,11 +310,13 @@ def run_check_07(check_id):
         budget.stop_if_cancelled(check_id)  # cancelled while it waited in line
         db.update_check(check_id, status="running", step="Starting", error="")
         models = _models_07()
-        db.merge_check_data(check_id, version=config.VERSION_07, pipeline="0.7", models=models)
-        budget.set_cap(check_id, config.CHECK_CAP_USD)
+        version = config.VERSION_QUICK if quick else config.VERSION_07
+        db.merge_check_data(check_id, version=version, pipeline="quick" if quick else "0.7", lane="quick" if quick else "deep",
+                            models=models)
+        budget.set_cap(check_id, config.QUICK_CAP_USD if quick else config.CHECK_CAP_USD)
 
         # 1 · Intake
-        with steplog.step(check_id, "intake", settings={"version": config.VERSION_07, "pipeline": "0.7", "models": models,
+        with steplog.step(check_id, "intake", settings={"version": version, "pipeline": "quick" if quick else "0.7", "models": models,
                                                         "daily_limit": config.DAILY_CHECK_LIMIT, "check_cap_usd": config.CHECK_CAP_USD,
                                                         "monthly_budget_usd": config.MONTHLY_BUDGET_USD},
                           inp={"url": check["url"], "via": check.get("via", "")}) as st:
@@ -393,16 +403,27 @@ def run_check_07(check_id):
                                 stated_source=c.get("stated_source", ""), central=1, rank=1,
                                 quote_verified=1 if found else 0, status="queued", data={"stage": "claim", "pipeline": "0.7"})
         claim = db.get_claim(claim_id)
-        R = {"pipeline": "0.7"}
+        R = {"pipeline": "0.7", "lane": "quick" if quick else "deep"}
 
         def save():
             db.merge_claim_data(claim_id, v07=R)
 
         # 4 · Plan before searching
         step("Planning the research")
-        plan = research.plan_claim(check_id, claim)
+        plan = research.plan_claim(check_id, claim, quick=quick)
         R.update(plan=plan, documents=[dict(d) for d in plan["documents"]], evidence=[])
         save()
+
+        if quick:  # SOP 0.8: search and read at once, then the judge and the answer
+            stage("true")
+            qk.research(check, claim, R, save, step)
+            db.update_claim(claim_id, status="researching")
+            step("Settling each part")
+            research.settle(check, claim, R)
+            save()
+            _answer_07(check, claim, R, R["trace"], extracted.get("point"), warnings, step, stage, save)
+            qk.remember(db.get_check(check_id), claim, R)
+            return
 
         # 5 · Trace to the origin, 6 · Confirm the origin
         stage("who")
@@ -431,6 +452,7 @@ def run_check_07(check_id):
 
         # 9 to 11 · Write the answer
         _answer_07(check, claim, R, trace_result, extracted.get("point"), warnings, step, stage, save)
+        qk.remember(db.get_check(check_id), claim, R)
     except budget.BudgetError as e:
         _stop_07(check_id, claim_id, warnings, e.public)
     except Exception as e:
@@ -514,7 +536,8 @@ def finish_check_07(check_id):
     db.update_check(check_id, status="running", step="Writing the answer", error="")
     db.update_claim(claim["id"], status="researching")
     try:
-        _answer_07(check, claim, R, trace_result, (check.get("data") or {}).get("point"), warnings, step, stage, save)
+        with (config.quick_lane() if R.get("lane") == "quick" else contextlib.nullcontext()):
+            _answer_07(check, claim, R, trace_result, (check.get("data") or {}).get("point"), warnings, step, stage, save)
     except budget.BudgetError as e:
         _stop_07(check_id, claim["id"], warnings, e.public)
     except Exception as e:
@@ -544,3 +567,87 @@ def _stop_07(check_id, claim_id, warnings, reason):
     else:
         db.merge_check_data(check_id, warnings=warnings)
         db.update_check(check_id, status="error", step="", error=reason)
+
+
+# ======================================================================
+# SOP 0.8: Dig deeper. The 0.7 research on a quick check's claim, seeded with what the quick check found.
+# ======================================================================
+
+def deeper_problem(check_id):
+    """Why a check can't dig deeper, or "" when it can."""
+    check = db.get_check(check_id)
+    if not check:
+        return "No such check."
+    if check["status"] in ("queued", "running"):
+        return "Already running."
+    claim, R = _finishable_07(check_id)
+    if not claim:
+        return "This check has no finished research to dig into. Run it again instead."
+    if R.get("lane") != "quick":
+        return "This check already has the deep research."
+    return ""
+
+
+def dig_deeper(check_id):
+    """Steps 5 to 11 of 0.7 on the same claim. The quick plan is kept (it was made before any search). Passages the quick
+    check recorded stay; documents it found stay found; the rest are looked for again. Pages it read are in the library,
+    so reading them again is free. The quick answer is kept beside the new one (data.quick_v07)."""
+    check = db.get_check(check_id)
+    claim, quickR = _finishable_07(check_id)
+    if not claim:
+        return
+    claim_id = claim["id"]
+    warnings = [w for w in ((check.get("data") or {}).get("warnings") or []) if not w.startswith("Stopped early:")]
+    R = {"pipeline": "0.7", "lane": "deep", "plan": quickR["plan"], "evidence": [dict(e) for e in quickR.get("evidence") or []],
+         "documents": [dict(d) if d.get("status") == "found" else {**d, "status": "not_looked", "reason": "", "searched": ""}
+                       for d in quickR.get("documents") or []],
+         "seeded_from": "quick", "memory": quickR.get("memory") or []}
+
+    def step(s):
+        budget.stop_if_cancelled(check_id)
+        db.update_check(check_id, step=s)
+
+    def stage(name):
+        db.merge_claim_data(claim_id, stage=name)
+
+    def save():
+        db.merge_claim_data(claim_id, v07=R)
+
+    try:
+        db.merge_claim_data(claim_id, quick_v07=quickR)
+        db.update_check(check_id, status="running", step="Digging deeper", error="")
+        db.update_claim(claim_id, status="tracing")
+        db.merge_check_data(check_id, lane="deep", version=config.VERSION_07)
+        budget.set_cap(check_id, budget.spent(check_id) + config.CHECK_CAP_USD)
+        save()
+        stage("who")
+        step("Tracing who said it")
+        if R["plan"]["origin_shape"] == "documented_fact":
+            trace_result, earlier = {"ending": "", "bottom_line": ""}, []
+        else:
+            trace_result, earlier, _attempts = tracer.trace_claim_07(check, claim, check.get("transcript") or "",
+                                                                     research.shape_text(R["plan"]))
+            _archive_chain(claim_id)
+        R["trace"] = {"ending": trace_result.get("ending", ""), "bottom_line": trace_result.get("bottom_line", ""),
+                      "unknowns": trace_result.get("unknowns", [])}
+        step("Confirming where it started")
+        R["origin"] = research.confirm_origin(check, claim, R["plan"], trace_result, earlier)
+        if (quickR.get("trick") or {}).get("type") not in (None, "", "other"):
+            R["trick"] = quickR["trick"]
+        db.update_claim(claim_id, status="researching")
+        save()
+        stage("true")
+        step("Gathering the documents")
+        research.gather(check, claim, R, R["origin"], save)
+        step("Settling each part")
+        research.settle(check, claim, R)
+        save()
+        _answer_07(check, claim, R, trace_result, (check.get("data") or {}).get("point"), warnings, step, stage, save)
+        qk.remember(db.get_check(check_id), claim, R)
+    except budget.BudgetError as e:
+        _stop_07(check_id, claim_id, warnings, e.public)
+    except Exception as e:
+        traceback.print_exc()
+        _stop_07(check_id, claim_id, warnings, str(e)[:400])
+    finally:
+        budget.finish(check_id)
