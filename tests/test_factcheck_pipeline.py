@@ -48,7 +48,7 @@ tracer.web_search = fake_search
 # ---------- fake capture (real frames from a generated video) ----------
 vid = os.path.join(TMP, "v.mp4")
 subprocess.run([capture.ffmpeg_bin(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=360x640:d=10", "-pix_fmt", "yuv420p", vid], check=True)
-def fake_capture(url, frames_dir, progress=lambda s: None, on_update=lambda **kw: None):
+def fake_capture(url, frames_dir, progress=lambda s: None, on_update=lambda **kw: None, hint=None):
     if SLOW: progress("Fetching the post"); time.sleep(2)
     on_update(creator="@phonefacts", posted_at="2026-10-20", caption="Wake up parents #screentime",
               transcript="[0:02] A Stanford study shows 70% of teens are addicted to their phones.\n[0:06] Parents need to wake up.\n[0:08] Screen time has doubled since 2019.")
