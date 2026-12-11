@@ -10,8 +10,10 @@ How it works:
 - Unlinked senders get a short note, unless FACTCHECK_IG_UNLINKED_PER_DAY is above 0 (off by default, so
   strangers can't run up the bill). Linked senders have their own daily limit on top of the global one.
 
-Settings (Railway Variables): IG_APP_SECRET, IG_VERIFY_TOKEN, IG_ACCESS_TOKEN (long-lived Instagram user token,
-refreshed here every week so it never hits its 60-day expiry), IG_HANDLE (Limbo's @name, shown in the app).
+Settings (Railway Variables): IG_APP_SECRET, IG_VERIFY_TOKEN, IG_ACCESS_TOKEN, IG_HANDLE (Limbo's @name, shown in the app).
+IG_LOGIN picks Meta's setup: "unified" (default; Unified login: graph.facebook.com, the Meta app secret, a token from
+"Generate token") or "instagram" (the older Instagram login: graph.instagram.com, the Instagram app secret, a long-lived
+user token refreshed here every week). IG_ACCOUNT_ID is optional: Limbo's account id is learned from the first DM.
 Without IG_APP_SECRET and IG_ACCESS_TOKEN the webhook answers 503 and nothing else changes.
 """
 import hashlib
@@ -29,7 +31,8 @@ import requests
 
 from . import budget, capture, config, db, share
 
-GRAPH = "https://graph.instagram.com"
+LOGIN = os.environ.get("IG_LOGIN", "unified").strip().lower()
+GRAPH = "https://graph.instagram.com" if LOGIN == "instagram" else "https://graph.facebook.com"
 API_VERSION = os.environ.get("IG_API_VERSION", "v27.0")
 PER_SENDER_DAY = int(config._num("FACTCHECK_IG_PER_SENDER_DAY", 5))
 UNLINKED_PER_DAY = int(config._num("FACTCHECK_IG_UNLINKED_PER_DAY", 0))
@@ -137,7 +140,7 @@ def access_token():
 def refresh_token_if_old():
     """Long-lived tokens last 60 days; refreshing gives 60 more. Done weekly."""
     env = os.environ.get("IG_ACCESS_TOKEN", "")
-    if not env:
+    if not env or LOGIN != "instagram":  # Unified login tokens aren't refreshed this way
         return
     last = _setting("token_refreshed")
     if last and _now() - datetime.fromisoformat(last) < timedelta(days=7):
@@ -151,6 +154,16 @@ def refresh_token_if_old():
         _set("token_refreshed", _iso(_now()))
     else:
         print("[instagram] token refresh failed:", r.status_code, r.text[:200])
+
+
+def account_id():
+    """Limbo's own Instagram account id: IG_ACCOUNT_ID, else the one the webhook last delivered to, else "me"."""
+    return os.environ.get("IG_ACCOUNT_ID", "").strip() or _setting("account_id") or "me"
+
+
+def remember_account(entry_id):
+    if entry_id and entry_id.isdigit() and _setting("account_id") != entry_id:
+        _set("account_id", entry_id)
 
 
 # ---------- signatures ----------
@@ -261,7 +274,7 @@ def send(igsid, text):
         return False
     body = text.encode("utf-8")[:1000].decode("utf-8", "ignore")
     try:
-        r = requests.post(f"{GRAPH}/{API_VERSION}/me/messages", headers={"Authorization": f"Bearer {tok}"},
+        r = requests.post(f"{GRAPH}/{API_VERSION}/{account_id()}/messages", headers={"Authorization": f"Bearer {tok}"},
                           json={"recipient": {"id": igsid}, "message": {"text": body}}, timeout=20)
         if not r.ok:
             print("[instagram] send failed:", r.status_code, r.text[:300])
@@ -315,6 +328,7 @@ def handle_delivery(payload, origin, start_check, reply=None):
     done = []
     me = {str(e.get("id")) for e in payload.get("entry") or []}
     for entry in payload.get("entry") or []:
+        remember_account(str(entry.get("id") or ""))
         for ev in entry.get("messaging") or []:
             msg = ev.get("message") or {}
             igsid = str((ev.get("sender") or {}).get("id") or "")

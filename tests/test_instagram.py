@@ -81,6 +81,9 @@ expect(sent[-1][1].startswith("Linked"), "the code works typed loosely")
 st = client.get("/api/app/instagram", headers=H).get_json()
 expect(st["linked"] and st["username"] == "skye.t", "the app now shows the linked @name")
 
+expect(instagram.account_id() == "999", "Limbo's account id is learned from the delivery")
+expect(instagram.GRAPH == "https://graph.facebook.com", "Unified login talks to graph.facebook.com by default")
+
 # a reel from a linked sender
 before = len(sent)
 dm(reel)
