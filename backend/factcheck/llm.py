@@ -47,6 +47,33 @@ def _effort(effort):
     return {"extra_body": {"output_config": {"effort": effort}}} if effort else {}
 
 
+def coerce(value, schema):
+    """Models sometimes send a nested list or object as a JSON string, or a list item as a bare string.
+    Make the answer match the schema's shape, so the steps can call .get() on what they expect to be objects."""
+    t = (schema or {}).get("type")
+    if t in ("object", "array") and isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            return {} if t == "object" else ([] if not value.strip() else [value])
+    if t == "object":
+        if not isinstance(value, dict):
+            return {}
+        props = schema.get("properties") or {}
+        return {k: coerce(v, props[k]) if k in props else v for k, v in value.items()}
+    if t == "array":
+        if not isinstance(value, list):
+            value = [value] if value not in (None, "") else []
+        items = schema.get("items") or {}
+        out = [coerce(v, items) for v in value]
+        if items.get("type") == "object":  # an item that can't be read as an object is dropped, not passed on
+            out = [v for v in out if v]
+        return out
+    if t == "string" and value is not None and not isinstance(value, str):
+        return value if isinstance(value, (dict, list)) else str(value)
+    return value
+
+
 def structured(model, system, content, tool_name, schema, max_tokens=4000, effort=None):
     """Have Claude answer by calling one tool; return that tool's input.
     Newer models reject a forced tool_choice, so the tool is offered with
@@ -59,7 +86,7 @@ def structured(model, system, content, tool_name, schema, max_tokens=4000, effor
                       tool_choice={"type": "auto"}, messages=messages, **_effort(effort))
         for b in resp.content:
             if b.type == "tool_use" and b.name == tool_name:
-                return b.input
+                return coerce(b.input, schema)
         messages = messages + [
             {"role": "assistant", "content": [b.model_dump(exclude_none=True) for b in resp.content] or [{"type": "text", "text": "(no answer)"}]},
             {"role": "user", "content": [{"type": "text", "text": f"Call the {tool_name} tool now with your answer."}]},

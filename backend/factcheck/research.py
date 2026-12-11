@@ -1029,6 +1029,27 @@ def parts_text(R, with_passages=True):
     return "\n".join(out)
 
 
+def parts_headline(R):
+    """The last resort when no written headline agrees with the parts: built by code from the parts, so it can't disagree.
+    Opens with the answer, then the first part's own line."""
+    parts = [p for p in R.get("parts") or [] if p.get("line")]
+    results = {p.get("result") for p in R.get("parts") or []}
+    if results == {"documented"}:
+        word = "Yes."
+    elif results == {"contradicted"}:
+        word = "No."
+    elif "documented" in results and "contradicted" in results:
+        word = "Partly."
+    elif "contradicted" in results:
+        word = "Not quite."
+    else:
+        word = "Not yet clear."
+    line = parts[0]["line"].strip() if parts else ""
+    if line and words(f"{word} {line}") <= HEADLINE_WORDS + 6:
+        return f"{word} {line}"
+    return word
+
+
 def back_to_point(check, claim, R, point):
     """Step 9, then the separate headline check."""
     system = POINT_SYSTEM.replace("{hw}", str(HEADLINE_WORDS))
@@ -1051,6 +1072,20 @@ def back_to_point(check, claim, R, point):
                                                                 inp={"text": ctext}) as st:
         chk = llm.structured(config.m("SUPPORT_MODEL"), HEADCHECK_SYSTEM, [{"type": "text", "text": ctext}], "record_headline_check",
                              HEADCHECK_SCHEMA, max_tokens=2000)
+        first_check = None
+        if not (chk.get("headline_agrees") and res["headline"]) and not (chk.get("parts_only_agrees") and res["parts_only_headline"]):
+            # Both failed: one rewrite that's told what was wrong, then one more check (Dec 11: "Here is what each part shows"
+            # was showing in place of the answer).
+            first_check = chk
+            why = "; ".join(x for x in (chk.get("headline_problem"), chk.get("parts_only_problem")) if x) or "It went beyond the parts."
+            redo = [{"type": "text", "text": text + f"\n\nYOUR LAST HEADLINES DISAGREED WITH THE PARTS: {why}\nWrite them again so they agree with every part."}]
+            out = llm.structured(config.m("POINT_MODEL"), system, redo, "record_headline", POINT_SCHEMA, max_tokens=8000,
+                                 effort=config.m("STRONG_EFFORT"))
+            res.update(headline=no_dash((out.get("headline") or "").strip()), parts_only_headline=no_dash((out.get("parts_only_headline") or "").strip()),
+                       stands=out.get("stands", res["stands"]), redone=True)
+            ctext = (f"HEADLINE: {res['headline']}\nPARTS-ONLY HEADLINE: {res['parts_only_headline']}\n\nTHE PARTS:\n{parts_text(R, False)}")
+            chk = llm.structured(config.m("SUPPORT_MODEL"), HEADCHECK_SYSTEM, [{"type": "text", "text": ctext}], "record_headline_check",
+                                 HEADCHECK_SCHEMA, max_tokens=2000)
         if chk.get("headline_agrees") and res["headline"]:
             used = "headline"
         elif chk.get("parts_only_agrees") and res["parts_only_headline"]:
@@ -1060,8 +1095,10 @@ def back_to_point(check, claim, R, point):
         st.rule("headline_agrees_with_parts", bool(chk.get("headline_agrees")), chk.get("headline_problem") or "")
         res["used"] = used
         res["check"] = chk
+        if first_check:
+            res["first_check"] = first_check
         res["shown"] = (res["headline"] if used == "headline" else res["parts_only_headline"] if used == "parts_only"
-                        else "Here is what each part shows.")
+                        else parts_headline(R))
         st.out(res)
     R["point"] = res
     return res

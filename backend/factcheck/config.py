@@ -82,7 +82,7 @@ QUICK_MODELS = {  # steps shared with 0.7 run on these models in the quick lane
     "PLAN_MODEL": os.environ.get("FACTCHECK_QUICK_PLAN_MODEL", "claude-sonnet-5-5"),
     "READ_MODEL": os.environ.get("FACTCHECK_QUICK_READ_MODEL", "claude-sonnet-5-5"),
     "JUDGE_MODEL": os.environ.get("FACTCHECK_QUICK_JUDGE_MODEL", "claude-sonnet-5-5"),
-    "SUPPORT_MODEL": os.environ.get("FACTCHECK_QUICK_SUPPORT_MODEL", "claude-haiku-5-5"),
+    "SUPPORT_MODEL": os.environ.get("FACTCHECK_QUICK_SUPPORT_MODEL", "claude-sonnet-5-5"),
     "POINT_MODEL": os.environ.get("FACTCHECK_QUICK_POINT_MODEL", "claude-sonnet-5-5"),
     "WRITE_MODEL": os.environ.get("FACTCHECK_QUICK_WRITE_MODEL", "claude-sonnet-5-5"),
     "STRONG_EFFORT": None,
