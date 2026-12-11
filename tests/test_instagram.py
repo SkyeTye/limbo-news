@@ -64,6 +64,7 @@ reel = {"attachments": [{"type": "ig_reel", "payload": {"reel_video_id": "300123
                                                        "url": "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1"}}]}
 
 expect(dm(reel, sign=False).status_code == 403, "an unsigned delivery is refused")
+expect("refused" in instagram.status()["webhook"], "and the status says why")
 expect(not submitted, "and starts nothing")
 
 dm(reel)
@@ -83,6 +84,8 @@ expect(st["linked"] and st["username"] == "skye.t", "the app now shows the linke
 
 expect(instagram.account_id() == "999", "Limbo's account id is learned from the delivery")
 expect(instagram.GRAPH == "https://graph.facebook.com", "Unified login talks to graph.facebook.com by default")
+
+expect(instagram.status()["webhook"].split(" ", 1)[1].startswith("received"), "the status shows the last webhook")
 
 # a reel from a linked sender
 before = len(sent)

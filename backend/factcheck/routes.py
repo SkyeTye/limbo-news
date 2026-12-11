@@ -767,8 +767,10 @@ def ig_webhook():
         return jsonify({"error": "Instagram isn't set up (IG_APP_SECRET, IG_ACCESS_TOKEN)."}), 503
     raw = request.get_data()
     if not instagram.signature_ok(raw, request.headers.get("X-Hub-Signature-256", "")):
+        instagram.note("webhook", "refused: signature didn't match IG_APP_SECRET")
         abort(403)
     payload, origin = instagram.parse(raw), _origin()
+    instagram.note("webhook", f"received ({len(raw)} bytes)")
 
     def work():
         try:
@@ -790,8 +792,11 @@ def app_instagram():
     _require()
     d = _app_device()
     ln = instagram.link_for_invite(d["invite_id"]) if d else None
-    return jsonify({"on": instagram.enabled(), "handle": instagram.handle(), "linked": bool(ln),
-                    "username": (ln or {}).get("username", "")})
+    out = {"on": instagram.enabled(), "handle": instagram.handle(), "linked": bool(ln),
+           "username": (ln or {}).get("username", "")}
+    if _authed() or (d or {}).get("admin"):  # setup status for Skye: last webhook, send and subscribe outcomes
+        out["status"] = instagram.status()
+    return jsonify(out)
 
 
 @bp.route("/api/app/instagram/code", methods=["POST"])

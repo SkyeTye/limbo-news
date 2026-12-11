@@ -161,6 +161,56 @@ def account_id():
     return os.environ.get("IG_ACCOUNT_ID", "").strip() or _setting("account_id") or "me"
 
 
+def note(key, text):
+    """Keep the latest outcome of a step (webhook, send, subscribe) for the status check. Never secrets."""
+    try:
+        _set("note_" + key, f"{_iso(_now())} {text}"[:400])
+    except Exception:
+        pass
+
+
+def status():
+    keys = ("webhook", "send", "subscribe")
+    with _conn() as c:
+        rows = dict(c.execute("select key, value from ig_settings where key in (%s)" % ",".join("?" * len(keys)),
+                              tuple("note_" + k for k in keys)).fetchall())
+    return {"login": LOGIN, "account_id": account_id(), **{k: rows.get("note_" + k, "") for k in keys}}
+
+
+def _discover_account():
+    """Limbo's Instagram account id from the token, when Railway doesn't give one."""
+    tok = access_token()
+    try:
+        if LOGIN == "instagram":
+            r = requests.get(f"{GRAPH}/{API_VERSION}/me", params={"fields": "user_id", "access_token": tok}, timeout=20)
+            return str((r.json() or {}).get("user_id") or "") if r.ok else ""
+        r = requests.get(f"{GRAPH}/{API_VERSION}/me/assigned_instagram_accounts", params={"access_token": tok}, timeout=20)
+        data = (r.json() or {}).get("data") or [] if r.ok else []
+        return str((data[0] or {}).get("id") or "") if data else ""
+    except (requests.RequestException, ValueError):
+        return ""
+
+
+def subscribe():
+    """Ask Meta to send this account's DMs to the webhook (the dashboard's toggle alone may not do it)."""
+    acct = account_id()
+    if acct == "me":
+        acct = _discover_account()
+        if acct:
+            remember_account(acct)
+    if not acct:
+        note("subscribe", "failed: couldn't find Limbo's Instagram account id (set IG_ACCOUNT_ID)")
+        return False
+    try:
+        r = requests.post(f"{GRAPH}/{API_VERSION}/{acct}/subscribed_apps",
+                          params={"subscribed_fields": "messages", "access_token": access_token()}, timeout=20)
+        note("subscribe", f"{'ok' if r.ok else 'failed'} {r.status_code} {r.text[:250]}")
+        return r.ok
+    except requests.RequestException as e:
+        note("subscribe", f"failed: {e}")
+        return False
+
+
 def remember_account(entry_id):
     if entry_id and entry_id.isdigit() and _setting("account_id") != entry_id:
         _set("account_id", entry_id)
@@ -278,6 +328,7 @@ def send(igsid, text):
                           json={"recipient": {"id": igsid}, "message": {"text": body}}, timeout=20)
         if not r.ok:
             print("[instagram] send failed:", r.status_code, r.text[:300])
+        note("send", f"{'ok' if r.ok else 'failed'} {r.status_code} {'' if r.ok else r.text[:250]}")
         return r.ok
     except requests.RequestException as e:
         print("[instagram] send failed:", e)
@@ -428,6 +479,10 @@ def deliver_owed(reply=None):
 
 
 def _notifier():
+    try:
+        subscribe()
+    except Exception:
+        traceback.print_exc()
     while True:
         try:
             deliver_owed()
