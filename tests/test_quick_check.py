@@ -196,6 +196,14 @@ expect(pages[0][1] and not pages[0][2] and pages[1][1] is None, "a page that fai
 web.read_into_library = fake_read
 expect(db.claim_words("A Stanford study found 70% of teens") == sorted({"stanford", "study", "found", "70%", "teens"}), "claim words drop filler")
 
+sch = {"type": "object", "properties": {"parts": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}},
+                                       "earliest": {"type": "object", "properties": {}}, "n": {"type": "string"}}}
+got = llm.coerce({"parts": '[{"id": "P1"}, "junk"]', "earliest": "not json", "n": 3}, sch)
+expect(got == {"parts": [{"id": "P1"}], "earliest": {}, "n": "3"}, "answers sent as JSON strings or bare strings are put back in shape")
+expect(research.parts_headline({"parts": [{"result": "contradicted", "line": "It found 31%, not 70%."}, {"result": "documented", "line": "x"}]})
+       == "Partly. It found 31%, not 70%.", "the last-resort headline opens with the answer and the first part's line")
+expect(research.parts_headline({"parts": [{"result": "unsettled", "line": ""}]}) == "Not yet clear.", "with no lines it still answers")
+
 print("a quick check")
 cid = db.create_check("https://www.tiktok.com/@phonefacts/video/123", "https://www.tiktok.com/@phonefacts/video/123", "TT")
 db.merge_check_data(cid, pipeline="quick")

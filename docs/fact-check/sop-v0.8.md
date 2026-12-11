@@ -1,4 +1,4 @@
-# SOP: How a Limbo check works (v0.8.0)
+# SOP: How a Limbo check works (v0.8.1)
 
 0.7 approved by Skye on Dec 4, 2026. 0.8 (two lanes) from the Dec 9 strategy, [Plan: the quick, shareable check](https://claude.ai/artifact/AuoLjYNhnwsPpmWnGTpo8z). Editable copy: [Claude Doc](https://claude.ai/artifact/96ttCHT33YtvUKTF4Q5m8c). If the two differ, the doc is newer.
 
@@ -155,6 +155,7 @@ Before any search, decide what the claim is made of and which documents would se
 
 | The claim is | Its origin is | The trap |
 |---|---|---|
+| Dec 11, 2026 | 0.8.1 | From Skye's checks: some answers read "Here is what each part shows" instead of a verdict. When both headlines fail the check, they are now rewritten once, then built from the parts by code (Step 9). |
 | A number credited to a study | The study's own results | The study cites someone else's number |
 | A number with no source | Whoever measured it | A zombie stat repeated by many sites |
 | A quote from a public figure | The full recording or official transcript | Clipped, or an article's paraphrase in quote marks |
@@ -285,7 +286,7 @@ Bring the creator's broader message back in, so the answer speaks to what they m
    3. Also write a parts-only headline that ignores the point, opening the same way. It is saved for testing and not shown.
 - **Rules:**
   - Uses only passages already gathered. No new research. **(code)**
-  - Can't change any part's result. If the headline and a part disagree, the part wins. A separate check compares them. **(code)**
+  - Can't change any part's result. If the headline and a part disagree, the part wins. A separate check compares them. When both headlines fail, they are rewritten once with the checker's reasons. If they still fail, code builds the headline from the parts: the answer word, then the first part's line. **(code)**
   - If the point rests on something no step checked, say so or turn it into a Keep asking question. Never assert it.
   - When the point doesn't stand and a part shows what is true instead, the headline says it, so the reader isn't left with only "no". "He hasn't refused. He says he hasn't decided."
 - **Out:** the headline, the parts-only headline.
