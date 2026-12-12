@@ -265,6 +265,13 @@ def _topic(c):
     return central.get("topic") or research.guess_topic(" ".join([c.get("title") or "", central.get("claim") or ""]))
 
 
+@bp.route("/api/documents")
+def list_documents():
+    """The app's Documents page: every source the finished checks used, most used first."""
+    _require()
+    return jsonify({"documents": db.list_documents()})
+
+
 @bp.route("/api/check/<cid>/archive", methods=["POST"])
 def archive(cid):
     _require_admin()
@@ -324,7 +331,10 @@ def get_check(cid):
     claims = [_claim_view(c) for c in db.claims_for(cid)]
     for c in claims:
         (c.get("data") or {}).pop("factchecks_raw", None)
-    return jsonify({**check, "claims": claims, "voices": db.voices_for(cid), "second_opinions": db.second_opinions_for(cid)})
+    # The app's "Something went wrong" page offers Finish when the research is saved (a few cents).
+    finishable = check["status"] not in ("queued", "running", "done") and not pipeline.finish_problem(cid)
+    return jsonify({**check, "claims": claims, "voices": db.voices_for(cid), "second_opinions": db.second_opinions_for(cid),
+                    "finishable": finishable})
 
 
 def _check_with_claims(cid):

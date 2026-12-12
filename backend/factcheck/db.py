@@ -430,11 +430,51 @@ def list_checks(limit=100, archived=False):
                     ti = c.execute("select json_extract(data, '$.v07.finding.title') from claims where check_id=? "
                                    "order by central desc, rank asc limit 1", (d["id"],)).fetchone()
                     d["central"]["title"] = (ti[0] if ti else "") or ""
+                    # For the app's Home page: the trick it named and what's still worth asking.
+                    x = c.execute("select json_extract(data, '$.v07.finding.trick'), json_extract(data, '$.v07.finding.keep_asking') "
+                                  "from claims where check_id=? order by central desc, rank asc limit 1", (d["id"],)).fetchone()
+                    trick = json.loads(x[0]) if x and x[0] else {}
+                    d["central"]["trick"] = trick.get("name", "") if isinstance(trick, dict) and trick.get("type") not in (None, "", "other") else ""
+                    d["central"]["keep_asking"] = (json.loads(x[1]) if x and x[1] else [])[:3]
                 except (sqlite3.OperationalError, ValueError):
                     d["central"]["headline"] = ""
             d.pop("transcript", None)
             out.append(d)
         return out
+
+
+def list_documents(limit=400):
+    """Every document the finished checks used (their "How we know" sources), one entry per page,
+    with the checks that used it and what each quoted. Most used first, then newest."""
+    docs = {}
+    with conn() as c:
+        rows = c.execute("select k.id, k.created_at, k.title, cl.claim, json_extract(cl.data, '$.v07.finding.title'), "
+                         "json_extract(cl.data, '$.v07.finding.how_we_know') from checks k join claims cl on cl.check_id = k.id "
+                         "where coalesce(k.archived,0)=0 and k.status in ('done','partial') "
+                         "and json_extract(cl.data, '$.v07.finding.how_we_know') is not null "
+                         "order by k.created_at desc").fetchall()
+    for cid, created, ktitle, claim, ftitle, how in rows:
+        try:
+            items = json.loads(how or "[]")
+        except ValueError:
+            continue
+        for h in items:
+            url = (h.get("url") or "").strip()
+            key = h.get("source_id") or url
+            if not key:
+                continue
+            d = docs.setdefault(key, {"source_id": h.get("source_id") or "", "url": url, "name": h.get("name") or "",
+                                      "title": h.get("title") or "", "label": h.get("label") or "", "what": h.get("what") or "",
+                                      "date": h.get("date") or "", "last_used": created, "checks": [], "passages": []})
+            d["what"] = d["what"] or h.get("what") or ""
+            if not any(x["id"] == cid for x in d["checks"]):
+                d["checks"].append({"id": cid, "title": ftitle or ktitle or claim or ""})
+            if h.get("passage") and len(d["passages"]) < 12:
+                d["passages"].append({"check_id": cid, "ref": h.get("ref") or "", "passage": h["passage"],
+                                      "tells": h.get("tells") or "", "maker": h.get("maker") or ""})
+    out = sorted(docs.values(), key=lambda d: d["last_used"] or "", reverse=True)
+    out.sort(key=lambda d: len(d["checks"]), reverse=True)
+    return out[:limit]
 
 
 def count_archived():
