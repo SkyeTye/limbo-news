@@ -75,8 +75,10 @@ FOLLOWUP_CAP_USD = _num("FACTCHECK_FOLLOWUP_CAP_USD", 0.40)  # one research roun
 VERSION_QUICK = "0.8.0"
 QUICK_SEARCHES = int(_num("FACTCHECK_QUICK_SEARCHES", 6))      # searches, all run at once
 QUICK_PAGES = int(_num("FACTCHECK_QUICK_PAGES", 7))            # pages fetched at once
-QUICK_FETCH_SECONDS = _num("FACTCHECK_QUICK_FETCH_SECONDS", 15)  # a page slower than this is skipped
-QUICK_PAGE_CHARS = int(_num("FACTCHECK_QUICK_PAGE_CHARS", 5000))  # how much of each page the reader sees
+QUICK_FETCH_SECONDS = _num("FACTCHECK_QUICK_FETCH_SECONDS", 6)   # pages not back by then are skipped...
+QUICK_FETCH_MAX_SECONDS = _num("FACTCHECK_QUICK_FETCH_MAX_SECONDS", 15)  # ...unless fewer than QUICK_MIN_PAGES came back
+QUICK_MIN_PAGES = int(_num("FACTCHECK_QUICK_MIN_PAGES", 3))
+QUICK_PAGE_CHARS = int(_num("FACTCHECK_QUICK_PAGE_CHARS", 3500))  # how much of each page the reader sees
 QUICK_CAP_USD = _num("FACTCHECK_QUICK_CAP_USD", 0.15)          # one quick check stops its paid steps past this
 QUICK_MODELS = {  # steps shared with 0.7 run on these models in the quick lane
     "PLAN_MODEL": os.environ.get("FACTCHECK_QUICK_PLAN_MODEL", "claude-sonnet-5-5"),

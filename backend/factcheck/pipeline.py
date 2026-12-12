@@ -30,8 +30,11 @@ steplog.define({
     "speech_before_caption": ("Speech and on-screen text outrank the caption.", "model"),
 })
 
-_q = queue.Queue()
+# Two lines, each one job at a time: quick checks never wait behind a deep (0.7) check or a Dig deeper.
+_q = queue.Queue()        # deep: 0.7 checks, Dig deeper, single claims
+_quick_q = queue.Queue()  # quick checks, and finishing a quick check
 _current = {"id": None}
+_quick_current = {"id": None}
 _lock = threading.Lock()
 _started = False
 _archive_q = queue.Queue()
@@ -56,27 +59,42 @@ def start_worker():
     except Exception as e:
         print("[followup] restart cleanup failed:", e)
     threading.Thread(target=_worker, daemon=True, name="factcheck-worker").start()
+    threading.Thread(target=_worker, args=(_quick_q, _quick_current), daemon=True, name="factcheck-quick-worker").start()
     threading.Thread(target=_archiver, daemon=True, name="factcheck-archiver").start()
+
+
+def _is_quick(job):
+    if job[0] not in ("check", "finish"):
+        return False
+    try:
+        data = (db.get_check(job[1]) or {}).get("data") or {}
+    except Exception:
+        return False
+    if job[0] == "finish":
+        return data.get("lane") == "quick"
+    return pipeline_of({"data": data}) == "quick"
 
 
 def submit(job):
     """job: ('check', check_id) or ('claim', check_id, claim_id)."""
-    _q.put(job)
+    (_quick_q if _is_quick(job) else _q).put(job)
 
 
 def queue_size():
-    return _q.qsize()
+    return _q.qsize() + _quick_q.qsize()
 
 
 def current():
-    return _current["id"]
+    return _quick_current["id"] or _current["id"]
 
 
-def _worker():
+def _worker(q=None, cur=None):
+    q = _q if q is None else q
+    cur = _current if cur is None else cur
     while True:
-        job = _q.get()
+        job = q.get()
         try:
-            _current["id"] = job[1]
+            cur["id"] = job[1]
             if job[0] == "check":
                 run_check(job[1])
             elif job[0] == "claim":
@@ -88,8 +106,8 @@ def _worker():
         except Exception:
             traceback.print_exc()
         finally:
-            _current["id"] = None
-            _q.task_done()
+            cur["id"] = None
+            q.task_done()
 
 
 def _archiver():
@@ -417,6 +435,8 @@ def run_check_07(check_id, quick=False):
         if quick:  # SOP 0.8: search and read at once, then the judge and the answer
             stage("true")
             qk.research(check, claim, R, save, step)
+            # The research is paid for: the cap now only stops runaway spending, never the answer (judge to writer, ~$0.05).
+            budget.set_cap(check_id, max(config.QUICK_CAP_USD, budget.spent(check_id) + config.FINISH_RESERVE_USD))
             db.update_claim(claim_id, status="researching")
             step("Settling each part")
             research.settle(check, claim, R)

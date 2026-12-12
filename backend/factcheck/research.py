@@ -344,8 +344,11 @@ def plan_claim(check_id, claim, quick=False):
         out = llm.structured(config.m("PLAN_MODEL"), PLAN_SYSTEM, content, "record_plan", PLAN_SCHEMA, max_tokens=12000,
                              effort=config.m("STRONG_EFFORT"))
         probs = plan_problems(out)
-        first_problems = probs
-        if probs:
+        first_problems, redone = probs, False
+        # Quick lane: a plan whose only problems are wording length isn't asked again (the redo rarely fixed it and
+        # cost a second call every time). Missing parts, documents or disproof tests still get the one redo.
+        if probs and (not quick or [p for p in probs if p not in wording_problems(out)]):
+            redone = True
             redo = content + [{"type": "text", "text": "Fix these problems and answer again:\n- " + "\n- ".join(probs)}]
             out = llm.structured(config.m("PLAN_MODEL"), PLAN_SYSTEM, redo, "record_plan", PLAN_SCHEMA, max_tokens=12000,
                                  effort=config.m("STRONG_EFFORT"))
@@ -369,7 +372,7 @@ def plan_claim(check_id, claim, quick=False):
         st.rule("short_wording", not wording_problems(out), "; ".join(wording_problems(out))[:300])
         st.rule("every_part_has_document", not any("no settling document" in p for p in probs))
         st.rule("every_part_has_disproof", not any("no disproof" in p for p in probs))
-        st.out({"plan": plan, "model_answer": out, "first_problems": first_problems, "redone": bool(first_problems)})
+        st.out({"plan": plan, "model_answer": out, "first_problems": first_problems, "redone": redone})
     return plan
 
 
@@ -913,6 +916,10 @@ def apply_settle_rules(st, R, out):
     return settled
 
 
+def quick_lane_now():
+    return bool(getattr(config._lane, "quick", False))
+
+
 def settle(check, claim, R):
     """Step 8: the judge, then the separate support check."""
     limit = line_limit(len(_parts(R)))
@@ -927,7 +934,7 @@ def settle(check, claim, R):
         out = llm.structured(config.m("JUDGE_MODEL"), system, content, "record_settled_parts", SETTLE_SCHEMA, max_tokens=12000,
                              effort=config.m("STRONG_EFFORT"))
         long = [a.get("part_id") for a in out.get("parts") or [] if words(a.get("line")) > limit]
-        if long:
+        if long and not quick_lane_now():  # quick lane: no second call just to shorten lines (it rarely worked)
             redo = content + [{"type": "text", "text": f"These lines are over {limit} words: {', '.join(map(str, long))}. "
                                                        "Shorten them without changing what they say, and answer again for every part."}]
             out = llm.structured(config.m("JUDGE_MODEL"), system, redo, "record_settled_parts", SETTLE_SCHEMA, max_tokens=12000,

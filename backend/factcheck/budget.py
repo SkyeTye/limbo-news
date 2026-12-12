@@ -171,7 +171,8 @@ def _ensure_cap():
     cap = _caps.get(sc[0]) if sc and sc[0] else None
     if cap and spent(sc[0]) >= cap:
         raise BudgetError(f"This check reached its ${cap:.2f} cost cap, so it stopped early. "
-                          "Raise FACTCHECK_CHECK_CAP_USD in Railway to allow more.")
+                          "Raise " + ("FACTCHECK_QUICK_CAP_USD" if getattr(config._lane, "quick", False) else "FACTCHECK_CHECK_CAP_USD")
+                          + " in Railway to allow more.")
 
 
 def charge_claude(model, usage):

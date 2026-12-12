@@ -193,6 +193,17 @@ expect("Stanford found 31%" in ex and len(ex) <= 300, "the excerpt keeps the par
 web.read_into_library = lambda url, max_age_days=30: (_ for _ in ()).throw(RuntimeError("HTTP 404")) if "slow" in url else fake_read(url)
 pages = quick.fetch_pages(["https://news.example.org/stanford-phone-study", "https://slow.example.com/x"])
 expect(pages[0][1] and not pages[0][2] and pages[1][1] is None, "a page that fails is skipped, not waited for")
+import time as _t
+def _slowish(url, max_age_days=30):
+    if "late" in url:
+        _t.sleep(0.6)
+    return fake_read("https://news.example.org/stanford-phone-study")
+web.read_into_library = _slowish
+t0 = _t.time()
+pages = quick.fetch_pages(["https://a.example/1", "https://b.example/late"], seconds=0.2, max_seconds=2, min_pages=1)
+expect(_t.time() - t0 < 0.5 and pages[1][2] == "too slow", "once enough pages are back, a slow page isn't waited for")
+pages = quick.fetch_pages(["https://a.example/late", "https://b.example/late"], seconds=0.2, max_seconds=2, min_pages=1)
+expect(any(p[1] for p in pages), "with too few pages back, it keeps waiting up to the longer limit")
 web.read_into_library = fake_read
 expect(db.claim_words("A Stanford study found 70% of teens") == sorted({"stanford", "study", "found", "70%", "teens"}), "claim words drop filler")
 
@@ -203,6 +214,12 @@ expect(got == {"parts": [{"id": "P1"}], "earliest": {}, "n": "3"}, "answers sent
 expect(research.parts_headline({"parts": [{"result": "contradicted", "line": "It found 31%, not 70%."}, {"result": "documented", "line": "x"}]})
        == "Partly. It found 31%, not 70%.", "the last-resort headline opens with the answer and the first part's line")
 expect(research.parts_headline({"parts": [{"result": "unsettled", "line": ""}]}) == "Not yet clear.", "with no lines it still answers")
+
+qc = db.create_check("https://www.tiktok.com/@q/video/1", "https://www.tiktok.com/@q/video/1", "TT")
+dc = db.create_check("https://www.tiktok.com/@q/video/2", "https://www.tiktok.com/@q/video/2", "TT")
+db.merge_check_data(dc, pipeline="0.7")
+expect(pipeline._is_quick(("check", qc)) and not pipeline._is_quick(("check", dc)) and not pipeline._is_quick(("deeper", qc)),
+       "quick checks go on their own line, so a deep check or Dig deeper never holds them up")
 
 print("a quick check")
 cid = db.create_check("https://www.tiktok.com/@phonefacts/video/123", "https://www.tiktok.com/@phonefacts/video/123", "TT")
