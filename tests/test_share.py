@@ -103,6 +103,7 @@ expect(data.get("cover") == "cover.jpg", "and a cover from its frame")
 bare = db.create_check("https://www.tiktok.com/@a/video/4", "https://www.tiktok.com/@a/video/4", "tiktok")
 db.update_check(bare, status="error")
 web.get("/api/checks")
-expect(db.get_check(bare)["data"].get("no_background"), "a check with no picture is marked so it isn't tried again")
+d = db.get_check(bare)["data"]
+expect(d.get("background") == "background.jpg" and not d.get("cover"), "a check with no picture gets a stand-in glow, no cover")
 
 print(f"\n{ok} passed. Card: {TMP}/card.png")

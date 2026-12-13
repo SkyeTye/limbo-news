@@ -18,7 +18,7 @@ import time
 from collections import defaultdict, deque
 from datetime import timedelta
 
-from flask import Blueprint, abort, g, jsonify, make_response, request, send_file, send_from_directory, session
+from flask import Blueprint, abort, redirect, g, jsonify, make_response, request, send_file, send_from_directory, session
 
 from . import budget, capture, config, db, followup, instagram, pipeline, research, share, steplog
 
@@ -225,7 +225,7 @@ def _ensure_background(check):
     """Checks from before backgrounds existed get one the first time they're seen, from the cover or a frame.
     Returns True when it made one."""
     data = check.get("data") or {}
-    if (data.get("background") and data.get("field")) or check.get("status") in ("queued", "running") or data.get("no_background"):
+    if (data.get("background") and data.get("field")) or check.get("status") in ("queued", "running") or data.get("background_failed"):
         return False
     d = pipeline.frames_dir(check["id"])
     names = [data.get("cover")] if data.get("cover") else []
@@ -240,7 +240,10 @@ def _ensure_background(check):
             continue
         if capture.make_background(raw, d, lambda **kw: db.merge_check_data(check["id"], **kw), cover=not data.get("cover")):
             return True
-    db.merge_check_data(check["id"], no_background=True)  # nothing to build from: don't try again
+    # nothing to build from (no cover, no frames): a stand-in glow, so the page never stays blank
+    if not data.get("palette") and capture.make_background(capture.stand_in_picture(check["id"]), d, lambda **kw: db.merge_check_data(check["id"], **kw)):
+        return True
+    db.merge_check_data(check["id"], background_failed=True)  # don't try again
     return False
 
 
@@ -436,6 +439,42 @@ def shared_page(token):
     resp.headers["Content-Type"] = "text/html; charset=utf-8"
     resp.headers["Cache-Control"] = "public, max-age=300"
     return resp
+
+
+_OPEN_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Open in Limbo</title><style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#08080a;color:#f4f4f5;
+font:16px/1.45 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+main{max-width:340px;padding:28px;text-align:center}img{width:100%;border-radius:18px;margin-bottom:22px}
+a{display:block;border-radius:999px;padding:14px 18px;text-decoration:none;font-weight:600;margin-top:12px}
+.app{background:#f4f4f5;color:#08080a}.web{color:#c9c9d1;border:1px solid #2c2c33}
+</style></head><body><main><img src="/s/{tok}/card.png" alt="">
+<a class="app" href="limbo://s/{tok}">Open in the Limbo app</a><a class="web" href="/s/{tok}">See it on the web</a>
+</main><script>setTimeout(function(){location.href="limbo://s/{tok}"},50)</script></body></html>"""
+
+
+@bp.route("/open/<token>")
+def open_shared(token):
+    """The link a DM answer carries: on an iPhone it opens the check in the app (limbo://s/<token>), with the web page
+    one tap away; anywhere else it goes straight to the web page."""
+    _shared(token)
+    ua = (request.headers.get("User-Agent") or "").lower()
+    if not any(k in ua for k in ("iphone", "ipad", "ipod")):
+        return redirect(f"/s/{token}")
+    resp = make_response(_OPEN_PAGE.replace("{tok}", token))
+    resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    return resp
+
+
+@bp.route("/api/app/share/<token>")
+def app_shared_check(token):
+    """The app turns a shared link (limbo://s/<token>) into the check to open."""
+    _require()
+    cid = db.check_for_share(token) if len(token) < 40 else None
+    if not cid or not db.get_check(cid):
+        abort(404)
+    return jsonify({"id": cid})
 
 
 @bp.route("/s/<token>/card.png")
@@ -755,10 +794,10 @@ def start_from_dm(url, hint, invite_id):
         return existing["id"], existing["status"], ""
     budget.ensure_ai()
     cid = db.create_check(url, url, capture.platform_of(url), via="instagram")
-    db.merge_check_data(cid, pipeline="0.7", **({"by": invite_id} if invite_id else {}),
+    db.merge_check_data(cid, pipeline="quick", **({"by": invite_id} if invite_id else {}),
                         **({"dm_media": hint} if hint else {}))
     pipeline.submit(("check", cid))
-    return cid, "queued", "Got it. Checking now. I'll send the answer here in a few minutes."
+    return cid, "queued", "Got it. Checking now. I'll send the answer here in about a minute."
 
 
 @bp.route("/api/instagram/webhook", methods=["GET"])

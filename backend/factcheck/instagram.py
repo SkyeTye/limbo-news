@@ -170,7 +170,7 @@ def note(key, text):
 
 
 def status():
-    keys = ("webhook", "send", "subscribe")
+    keys = ("webhook", "send", "subscribe", "check")
     with _conn() as c:
         rows = dict(c.execute("select key, value from ig_settings where key in (%s)" % ",".join("?" * len(keys)),
                               tuple("note_" + k for k in keys)).fetchall())
@@ -372,7 +372,7 @@ def owe_reply(check_id, igsid, origin):
                   (check_id, igsid, origin, _iso(_now())))
 
 
-def handle_delivery(payload, origin, start_check, reply=None):
+def handle_delivery(payload, origin, start_check, reply=None, image=None):
     """Every DM in one webhook delivery. start_check(url, hint, invite_id) -> (check_id, status, message).
     Returns what was done, for tests and logs."""
     reply = reply or send
@@ -388,11 +388,11 @@ def handle_delivery(payload, origin, start_check, reply=None):
                 continue
             if not _first_time(mid, igsid):
                 continue
-            done.append(_one(msg, mid, igsid, origin, start_check, reply))
+            done.append(_one(msg, mid, igsid, origin, start_check, reply, image))
     return done
 
 
-def _one(msg, mid, igsid, origin, start_check, reply):
+def _one(msg, mid, igsid, origin, start_check, reply, image=None):
     ask = read_message(msg)
     link = link_for_sender(igsid)
     if ask.get("code"):
@@ -427,9 +427,7 @@ def _one(msg, mid, igsid, origin, start_check, reply):
         return "budget"
     _mark(mid, cid)
     if status in ("done", "partial"):
-        text = answer_text(cid, origin)
-        if text:
-            reply(igsid, text)
+        if send_answer(igsid, cid, origin, reply=reply, image=image):
             return "already_done"
     if status == "error":
         reply(igsid, "I couldn't check that one. " + message)
@@ -454,10 +452,52 @@ def answer_text(cid, origin):
     who = share.handle(check)
     tok = db.share_token(cid)
     lead = f"Checked {who}: " if who else "Checked: "
-    return f"{lead}{head}\n\nReceipts: {origin}/s/{tok}"
+    return f"{lead}{head}\n\nSee the receipts: {origin}/open/{tok}"
 
 
-def deliver_owed(reply=None):
+def card_url(cid, origin):
+    check = db.get_check(cid)
+    if not check or not share.finding_of({**check, "claims": db.claims_for(cid)}):
+        return ""
+    return f"{origin}/s/{db.share_token(cid)}/card.png"
+
+
+def send_image(igsid, url):
+    """The check's card as a picture in the DM. Never raises."""
+    tok = access_token()
+    if not tok or not url:
+        return False
+    try:
+        r = requests.post(f"{GRAPH}/{API_VERSION}/{account_id()}/messages", headers={"Authorization": f"Bearer {tok}"},
+                          json={"recipient": {"id": igsid},
+                                "message": {"attachment": {"type": "image", "payload": {"url": url}}}}, timeout=30)
+        if not r.ok:
+            note("send", f"image failed {r.status_code} {r.text[:250]}")
+        return r.ok
+    except requests.RequestException as e:
+        note("send", f"image failed: {e}")
+        return False
+
+
+def send_answer(igsid, cid, origin, reply=None, image=None):
+    """The card, then the headline with a link that opens the check in the app (or the web page)."""
+    text = answer_text(cid, origin)
+    if not text:
+        return False
+    (image or send_image)(igsid, card_url(cid, origin))
+    (reply or send)(igsid, text)
+    return True
+
+
+def check_note(cid):
+    """What capture got for a DM check, for the setup status (no secrets): link, frames, background, warnings."""
+    c = db.get_check(cid) or {}
+    d = c.get("data") or {}
+    note("check", f"{cid} {c.get('status')} url={c.get('url', '')[:80]} frames={len(d.get('frames') or [])} "
+                  f"background={bool(d.get('background'))} warnings={'; '.join((d.get('warnings') or [])[:3])[:200]}")
+
+
+def deliver_owed(reply=None, image=None):
     """DM every answer that is ready. Errors and checks that ended without an answer get a short note."""
     reply = reply or send
     with _conn() as c:
@@ -467,13 +507,15 @@ def deliver_owed(reply=None):
         status = (check or {}).get("status")
         if status in ("queued", "running"):
             continue
+        if check:
+            check_note(r["check_id"])
         if status in ("done", "partial"):
-            text = answer_text(r["check_id"], r["origin"]) or "Finished, but this one has no answer to share. Open it in the Limbo app."
+            if not send_answer(r["igsid"], r["check_id"], r["origin"], reply=reply, image=image):
+                reply(r["igsid"], "Finished, but this one has no answer to share. Open it in the Limbo app.")
         elif check is None:
-            text = "That check was deleted."
-        else:
-            text = "I couldn't check that one. " + ((check or {}).get("error") or "Something went wrong.")[:300]
-        reply(r["igsid"], text)  # sent or not, never retried forever: the 24-hour window would close anyway
+            reply(r["igsid"], "That check was deleted.")
+        else:  # sent or not, never retried forever: the 24-hour window would close anyway
+            reply(r["igsid"], "I couldn't check that one. " + ((check or {}).get("error") or "Something went wrong.")[:300])
         with _conn() as c:
             c.execute("update ig_replies set sent_at=? where id=?", (_iso(_now()), r["id"]))
 
