@@ -1,8 +1,8 @@
 """Share a check: a 9:16 card image and a public page behind a random token.
 
-Design: Wrapped-style share card (design canvas, Dec 2026, Round 5). The card shows the post's
-handle and claim, the headline in the check's accent color, how the parts came out, and the
-number of sources. No thumbnail: the background is the check's own glow.
+Design: the share card is the app's verdict card (VerdictCard in CheckView.swift), drawn on the
+check's own glow: handle, claim, "Is it true?" with the trick, the headline in the verdict color,
+LIMBO and the number of sources. Change both together so the shared picture matches the app.
 
 card(check) -> PNG bytes. page(check, token, origin) -> HTML. Only 0.7 checks have a card.
 """
@@ -138,80 +138,99 @@ def receipt(f, max_words=40):
             "url": h.get("url", ""), "label": h.get("label", ""), "kind_name": LABEL_NAME.get(h.get("label"), "")}
 
 
+def _tracked(d, xy, text, font, fill, tracking):
+    """Text with letter spacing, as SwiftUI's .tracking() draws it. Returns the width drawn."""
+    x, y = xy
+    for ch in text:
+        d.text((x, y), ch, font=font, fill=fill, anchor="ls")
+        x += d.textlength(ch, font=font) + tracking
+    return x - xy[0] - tracking
+
+
+def _tracked_width(d, text, font, tracking):
+    return sum(d.textlength(ch, font=font) for ch in text) + tracking * max(0, len(text) - 1)
+
+
 def card(check):
+    """The app's verdict card (VerdictCard's front, CheckView.swift), drawn on the check's own glow, so the picture
+    people share is the card they saw. Same words, fonts, sizes, colors and order; sizes are app points times S."""
     got = finding_of(check)
     if not got:
         return None
     claim, f = got
     iit = f["is_it_true"]
-    im = _scrim(_background(check))
-    d = ImageDraw.Draw(im)
-    pad, width = 28 * S, W - 56 * S
-    acc = _rgb(accent(check))
+    im = _background(check)
+    # the check page's ink wash over the glow
+    im = Image.blend(im, Image.new("RGB", (W, H), INK), .18)
 
+    label_c, quote_c = _rgb("#a5a1b8"), _rgb("#dcd8e6")
+    verdict = _rgb(verdict_color(check))
+    pad, cw = 22 * S, W - 2 * 20 * S          # the card sits 20pt from the edges, like the app page
+    inner = cw - 2 * pad
     mono = _font("GeistMono-Medium.ttf", 11 * S)
-    top = " · ".join(x for x in (handle(check), platform(check).upper()) if x)
-    y = 34 * S
-    if top:
-        d.text((pad, y), top, font=mono, fill=(207, 203, 217))
-        y += 26 * S
-    body = _font("Geist-Regular.ttf", 16 * S)
-    for line in _wrap(d, f"“{claim.get('claim', '').strip()}”", body, width, max_lines=5):
-        d.text((pad, y), line, font=body, fill=(220, 216, 230))
-        y += round(16 * S * 1.35)
-
-    # Bottom up: footer, parts line, headline
-    yb = H - 34 * S
-    small = _font("GeistMono-Medium.ttf", 11 * S)
-    n = len(f.get("how_we_know") or [])
-    right = (f"{n} SOURCE{'S' if n != 1 else ''} · " if n else "") + "SEE THE CHECK ›"
-    logo = _font("Archivo-ExpandedExtraBold.ttf", 18 * S)
-    d.text((pad, yb), "LIMBO", font=logo, fill=(244, 241, 250), anchor="ls")
-    d.text((W - pad, yb - 2 * S), right, font=small, fill=(207, 203, 217), anchor="rs")
-    yb -= 30 * S
-    d.line((pad, yb, W - pad, yb), fill=(80, 76, 92), width=S)
-    yb -= 22 * S
-
-    # SOP 0.8: one receipt you can see (the source's own words), else the parts line
-    rc = receipt(f)
-    if rc:
-        sm = _font("Geist-Regular.ttf", 14 * S)
-        d.text((pad + 12 * S, yb), rc["name"].upper()[:40], font=small, fill=(176, 172, 190), anchor="ls")
-        yb -= 22 * S
-        lines = _wrap(d, f"“{rc['passage']}”", sm, width - 12 * S, 3)
-        top_y = yb - round(14 * S * 1.4) * (len(lines) - 1) - 14 * S
-        d.line((pad, top_y, pad, yb + 4 * S), fill=acc, width=3 * S)
-        for line in reversed(lines):
-            d.text((pad + 12 * S, yb), line, font=sm, fill=(226, 222, 236), anchor="ls")
-            yb -= round(14 * S * 1.4)
-        yb -= 14 * S
-    else:
-        pl = parts_line(iit.get("parts") or [])
-        if pl:
-            sm = _font("Geist-Regular.ttf", 14 * S)
-            lines = _wrap(d, pl, sm, width, 2)
-            for line in reversed(lines):
-                d.text((pad, yb), line, font=sm, fill=(201, 198, 214), anchor="ls")
-                yb -= round(14 * S * 1.4)
-            yb -= 10 * S
-
+    quote_f = _font("Geist-Regular.ttf", 17 * S)
     head = iit["headline"].strip()
-    size = 36 if len(head) <= 40 else 31 if len(head) <= 70 else 27
-    hf = _font("Archivo-ExpandedExtraBold.ttf", size * S)
-    lines = _wrap(d, head, hf, width, 6)
-    lh = round(size * S * 1.06)
-    for line in reversed(lines):
-        d.text((pad, yb), line, font=hf, fill=acc, anchor="ls")
-        yb -= lh
+    size = 32 if len(head) <= 40 else 26 if len(head) <= 70 else 23   # CheckView.headlineSize
+    hf = _font("Archivo-SemiExpandedExtraBold.ttf", size * S)
+    small = _font("Geist-Regular.ttf", round(12.5 * S))
+    tk = (f.get("trick") or {}).get("name") or ""
+    tf = _font("GeistMono-Medium.ttf", round(10.5 * S))
 
-    tk = (f.get("trick") or {}).get("name")
-    if tk and (f.get("trick") or {}).get("type") != "other":  # the trick, as a small label above the answer
-        tf = _font("GeistMono-Medium.ttf", 12 * S)
+    probe = ImageDraw.Draw(im)
+    q_lines = _wrap(probe, f"\u201c{claim.get('claim', '').strip()}\u201d", quote_f, inner, max_lines=7)
+    h_lines = _wrap(probe, head, hf, inner, 6)
+    q_lh, h_lh = round(17 * S * 1.18) + 2 * S, round(size * S * 1.12)
+    content = (11 * S + 8 * S + q_lh * len(q_lines) + 28 * S + 14 * S + 10 * S + h_lh * len(h_lines) + 18 * S + 11 * S)
+    ch = max(440 * S, content + 2 * pad)
+    x0, y0 = 20 * S, (H - ch) // 2
+
+    # the card: see-through, a soft scrim inside (black .38 top, .10 at 45%, .42 bottom), a faint white edge
+    a = Image.new("L", (1, ch))
+    for y in range(ch):
+        t = y / max(1, ch - 1)
+        v = .38 + (.10 - .38) * t / .45 if t < .45 else .10 + (.42 - .10) * (t - .45) / .55
+        a.putpixel((0, y), round(v * 255))
+    mask = Image.new("L", (cw, ch), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, cw - 1, ch - 1), radius=22 * S, fill=255)
+    from PIL import ImageChops
+    shade = ImageChops.multiply(a.resize((cw, ch)), mask)
+    region = im.crop((x0, y0, x0 + cw, y0 + ch))
+    region = Image.composite(Image.new("RGB", (cw, ch), (0, 0, 0)), region, shade)
+    im.paste(region, (x0, y0))
+    over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(over).rounded_rectangle((x0, y0, x0 + cw - 1, y0 + ch - 1), radius=22 * S,
+                                           outline=(255, 255, 255, 31), width=S)
+    im = Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
+    d = ImageDraw.Draw(im)
+
+    x, y = x0 + pad, y0 + pad
+    who = handle(check) or "The claim"
+    y += 11 * S
+    _tracked(d, (x, y), who.upper(), mono, label_c, 1.2 * S)
+    y += 8 * S
+    for line in q_lines:
+        y += q_lh
+        d.text((x, y - 4 * S), line, font=quote_f, fill=quote_c, anchor="ls")
+
+    # bottom up: footer, headline, "Is it true?"
+    yb = y0 + ch - pad
+    _tracked(d, (x, yb), "LIMBO", mono, label_c, 1.6 * S)
+    n = len(f.get("how_we_know") or [])
+    right = "See the full check" + (f" \u00b7 {n} source{'s' if n != 1 else ''}" if n else "")
+    d.text((x0 + cw - pad, yb), right, font=small, fill=label_c, anchor="rs")
+    yb -= 11 * S + 18 * S
+    for line in reversed(h_lines):
+        d.text((x, yb), line, font=hf, fill=verdict, anchor="ls")
+        yb -= h_lh
+    yb -= 10 * S - h_lh + round(size * S * .78)
+    w = _tracked(d, (x, yb), "IS IT TRUE?", mono, label_c, 1.2 * S)
+    if tk and (f.get("trick") or {}).get("type") != "other":  # the trick, beside "Is it true?"
         label = tk.upper()
-        tw = d.textlength(label, font=tf)
-        yb -= 8 * S
-        d.rounded_rectangle((pad, yb - 22 * S, pad + tw + 20 * S, yb), radius=11 * S, outline=acc, width=S)
-        d.text((pad + 10 * S, yb - 11 * S), label, font=tf, fill=acc, anchor="lm")
+        tw = _tracked_width(d, label, tf, 1.1 * S)
+        cx = x + w + 8 * S
+        d.rounded_rectangle((cx, yb - 13 * S, cx + tw + 16 * S, yb + 5 * S), radius=9 * S,
+                            outline=tuple(round(c * .7 + 0 * .3) for c in verdict), width=S)
+        _tracked(d, (cx + 8 * S, yb), label, tf, verdict, 1.1 * S)
 
     out = io.BytesIO()
     im.save(out, "PNG", optimize=True)

@@ -610,6 +610,24 @@ def make_background(image_bytes, frames_dir, on_update, cover=False):
         return False
 
 
+def stand_in_picture(seed):
+    """A soft three-colour picture to build a background from when a post gives us nothing to look at
+    (no cover, no frames). The colours come from the seed, so the same check always gets the same glow."""
+    import hashlib, io, colorsys
+    from PIL import Image, ImageFilter
+    h = hashlib.sha256(str(seed).encode()).digest()
+    base = h[0] / 255
+    cols = [tuple(int(v * 255) for v in colorsys.hsv_to_rgb((base + k * (0.18 + h[1] / 1200)) % 1, 0.75, 0.9))
+            for k in range(3)]
+    im = Image.new("RGB", (240, 240), cols[0])
+    im.paste(cols[1], (0, 120, 240, 240))
+    im.paste(cols[2], (120 + h[2] % 60, 0, 240, 150))
+    im = im.filter(ImageFilter.GaussianBlur(40))
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=90)
+    return out.getvalue()
+
+
 def fetch_cover(cover_url, referer=""):
     try:
         r = requests.get(cover_url, headers=_image_headers(referer), timeout=10)
@@ -719,7 +737,9 @@ def capture(url, frames_dir, progress=lambda step: None, on_update=lambda **kw: 
                 warnings.append("This is a photo post, but its pictures could not be downloaded.")
 
         if frames and not has_background:  # no usable cover (a HEIC cover, say): use a frame a third of the way in
-            make_background(frames[len(frames) // 3]["jpeg"], frames_dir, on_update, cover=True)
+            has_background = make_background(frames[len(frames) // 3]["jpeg"], frames_dir, on_update, cover=True)
+        if not has_background:  # nothing to look at: a stand-in glow, so the page never stays blank
+            make_background(stand_in_picture(url), frames_dir, on_update)
 
         segments = post.get("segments") or []
         source = "platform" if segments else ""

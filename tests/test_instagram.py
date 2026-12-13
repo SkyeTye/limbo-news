@@ -14,6 +14,8 @@ submitted = []
 pipeline.submit = lambda job: submitted.append(job)
 sent = []
 instagram.send = lambda igsid, text: sent.append((igsid, text)) or True
+cards = []
+instagram.send_image = lambda igsid, url: cards.append((igsid, url)) or True
 instagram.username_of = lambda igsid: "skye.t"
 instagram.start = lambda: None
 from backend import server
@@ -95,7 +97,7 @@ cid = submitted[-1][1]
 chk = db.get_check(cid)
 expect(chk["url"].startswith("https://www.instagram.com/reel/") and chk["via"] == "instagram", "the check points at the reel's link")
 d = chk["data"]
-expect(d["pipeline"] == "0.7" and d["by"] and d["dm_media"]["video_url"].startswith("https://lookaside"), "0.7, tied to the tester, with the DM's video")
+expect(d["pipeline"] == "quick" and d["by"] and d["dm_media"]["video_url"].startswith("https://lookaside"), "quick check, tied to the tester, with the DM's video")
 
 dm(reel)
 expect(len(submitted) == 1 and "Already checking" in sent[-1][1], "the same reel again doesn't start a second run")
@@ -123,8 +125,16 @@ db.update_check(cid, status="done", creator="someone")
 cl = db.add_claim(cid, 0, quote="q", claim="c", central=1)
 db.merge_claim_data(cl, v07={"finding": {"is_it_true": {"headline": "Partly. The number is real, the cause isn't."}}})
 instagram.deliver_owed(reply=lambda i, t: sent.append((i, t)))
-expect(len(sent) == k + 1 and "Partly." in sent[-1][1] and "/s/" in sent[-1][1] and "@someone" in sent[-1][1],
-       "a finished check DMs its headline and the shared link")
+expect(len(sent) == k + 1 and "Partly." in sent[-1][1] and "/open/" in sent[-1][1] and "@someone" in sent[-1][1],
+       "a finished check DMs its headline and a link that opens the app")
+expect(cards and cards[-1][1].endswith("/card.png"), "and the card picture first")
+tok = sent[-1][1].split("/open/")[1].split()[0]
+r = client.get(f"/open/{tok}", headers={"User-Agent": "Mozilla/5.0 (Macintosh)"})
+expect(r.status_code == 302 and r.headers["Location"].endswith(f"/s/{tok}"), "on a computer the link goes to the web page")
+r = client.get(f"/open/{tok}", headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2)"})
+expect(r.status_code == 200 and f"limbo://s/{tok}".encode() in r.data, "on an iPhone it opens the app")
+expect(client.get(f"/api/app/share/{tok}", headers=H).get_json()["id"] == cid, "the app turns the link into the check")
+expect(client.get(f"/api/app/share/{tok}").status_code in (401, 403), "only for signed-in apps")
 instagram.deliver_owed(reply=lambda i, t: sent.append((i, t)))
 expect(len(sent) == k + 1, "and only once")
 db.update_check(submitted[-1][1], status="error", error="The video is private.")
@@ -155,5 +165,6 @@ pkt = capture.capture("https://www.instagram.com/reel/ABC/", os.path.join(TMP, "
 expect(calls.get("video") == "https://lookaside.fbsbx.com/v", "a failed lookup falls back to the video in the DM")
 expect(pkt["caption"] == "They lied about X" and seen.get("caption") == "They lied about X", "and to its caption")
 expect(not any("lookup failed" in w for w in pkt["warnings"]), "without a lookup warning")
+expect(seen.get("background") == "background.jpg", "a check with nothing to look at still gets a glow")
 
 print(f"\n{ok} checks passed")
