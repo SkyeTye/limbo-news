@@ -443,18 +443,19 @@ def shared_page(token):
 
 _OPEN_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>Open in Limbo</title><style>
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#08080a;color:#f4f4f5;
-font:16px/1.45 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
-main{max-width:340px;padding:28px;text-align:center}img{width:100%;border-radius:18px;margin-bottom:22px}
-a{display:block;border-radius:999px;padding:14px 18px;text-decoration:none;font-weight:600;margin-top:12px}
-.app{background:#f4f4f5;color:#08080a}.web{color:#c9c9d1;border:1px solid #2c2c33}
-</style></head><body><main><img src="/s/{tok}/card.png" alt="">
-<a class="app" href="limbo://s/{tok}">Open in the Limbo app</a><a class="web" href="/s/{tok}">See it on the web</a>
-</main><script>setTimeout(function(){location.href="limbo://s/{tok}"},50)</script></body></html>"""
+<title>Limbo</title><style>
+html,body{margin:0;min-height:100vh;background:#0a090d;color:#f4f1fa;font:16px/1.45 -apple-system,system-ui,sans-serif}
+main{position:fixed;inset:auto 0 0 0;padding:28px 24px 40px;opacity:0;transition:opacity .3s}main.show{opacity:1}
+a{display:block;border-radius:999px;padding:15px 18px;text-align:center;text-decoration:none;font-weight:600;margin-top:12px}
+.app{background:#f4f1fa;color:#0a090d}.web{color:#c9c6d6;border:1px solid #2c2a33}
+</style></head><body><main id="m"><a class="app" href="limbo://s/{tok}">Open in the Limbo app</a>
+<a class="web" href="/s/{tok}">See it on the web</a></main>
+<script>location.replace("limbo://s/{tok}");setTimeout(function(){document.getElementById("m").className="show"},1200)</script>
+</body></html>"""
 
 
 @bp.route("/open/<token>")
+@bp.route("/o/<token>")
 def open_shared(token):
     """The link a DM answer carries: on an iPhone it opens the check in the app (limbo://s/<token>), with the web page
     one tap away; anywhere else it goes straight to the web page."""

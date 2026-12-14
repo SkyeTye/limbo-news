@@ -14,8 +14,9 @@ submitted = []
 pipeline.submit = lambda job: submitted.append(job)
 sent = []
 instagram.send = lambda igsid, text: sent.append((igsid, text)) or True
-cards = []
+cards, buttons = [], []
 instagram.send_image = lambda igsid, url: cards.append((igsid, url)) or True
+instagram.send_button = lambda igsid, text, url, title="Open in Limbo": buttons.append((igsid, url)) or True
 instagram.username_of = lambda igsid: "skye.t"
 instagram.start = lambda: None
 from backend import server
@@ -125,24 +126,36 @@ db.update_check(cid, status="done", creator="someone")
 cl = db.add_claim(cid, 0, quote="q", claim="c", central=1)
 db.merge_claim_data(cl, v07={"finding": {"is_it_true": {"headline": "Partly. The number is real, the cause isn't."}}})
 instagram.deliver_owed(reply=lambda i, t: sent.append((i, t)))
-expect(len(sent) == k + 1 and "Partly." in sent[-1][1] and "/open/" in sent[-1][1] and "@someone" in sent[-1][1],
-       "a finished check DMs its headline and a link that opens the app")
-expect(cards and cards[-1][1].endswith("/card.png"), "and the card picture first")
-tok = sent[-1][1].split("/open/")[1].split()[0]
-r = client.get(f"/open/{tok}", headers={"User-Agent": "Mozilla/5.0 (Macintosh)"})
+expect(len(sent) == k and cards and cards[-1][1].endswith("/card.png") and buttons and "/o/" in buttons[-1][1],
+       "a finished check DMs just the card and a button that opens the app")
+tok = buttons[-1][1].split("/o/")[1]
+r = client.get(f"/o/{tok}", headers={"User-Agent": "Mozilla/5.0 (Macintosh)"})
 expect(r.status_code == 302 and r.headers["Location"].endswith(f"/s/{tok}"), "on a computer the link goes to the web page")
-r = client.get(f"/open/{tok}", headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2)"})
+r = client.get(f"/o/{tok}", headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2)"})
 expect(r.status_code == 200 and f"limbo://s/{tok}".encode() in r.data, "on an iPhone it opens the app")
 expect(client.get(f"/api/app/share/{tok}", headers=H).get_json()["id"] == cid, "the app turns the link into the check")
 expect(client.get(f"/api/app/share/{tok}").status_code in (401, 403), "only for signed-in apps")
 instagram.deliver_owed(reply=lambda i, t: sent.append((i, t)))
-expect(len(sent) == k + 1, "and only once")
+expect(len(sent) == k and len(buttons) == 1, "and only once")
 db.update_check(submitted[-1][1], status="error", error="The video is private.")
 instagram.deliver_owed(reply=lambda i, t: sent.append((i, t)))
 expect("couldn't check" in sent[-1][1] and "private" in sent[-1][1], "a failed check says why")
 
 dm(reel)
-expect(len(submitted) == 2 and "Partly." in sent[-1][1], "a reel already checked gets its answer straight away")
+expect(len(submitted) == 2 and len(buttons) == 2, "a reel already checked gets its answer straight away")
+
+instagram.send_button = lambda *a, **k: False
+k = len(sent)
+dm(reel)
+expect("Partly." in sent[-1][1] and "/open/" in sent[-1][1], "if the button can't be sent, the text answer goes instead")
+instagram.send_button = lambda igsid, text, url, title="Open in Limbo": buttons.append((igsid, url)) or True
+
+# Meta's payload url is the post's own link: that is the post to check
+got = instagram.read_message({"attachments": [{"type": "ig_reel", "payload": {
+    "reel_video_id": "1234", "title": "cap", "url": "https://www.instagram.com/reel/DgZTGcthLx0/?igsh=x"}}]})
+expect(got["url"] == "https://www.instagram.com/reel/DgZTGcthLx0" or got["url"].startswith("https://www.instagram.com/reel/DgZTGcthLx0"),
+       "a reel's own link in the payload is the post checked")
+expect(not got["hint"]["video_url"], "and isn't downloaded as a video file")
 
 # daily limit per sender
 instagram.PER_SENDER_DAY = 2
@@ -166,5 +179,14 @@ expect(calls.get("video") == "https://lookaside.fbsbx.com/v", "a failed lookup f
 expect(pkt["caption"] == "They lied about X" and seen.get("caption") == "They lied about X", "and to its caption")
 expect(not any("lookup failed" in w for w in pkt["warnings"]), "without a lookup warning")
 expect(seen.get("background") == "background.jpg", "a check with nothing to look at still gets a glow")
+
+# old DM checks with a wrong link are pointed at the real post and get its creator
+bad = db.create_check("https://www.instagram.com/reel/BAmtAEHgD9/", "https://www.instagram.com/reel/BAmtAEHgD9/", "IG")
+db.merge_check_data(bad, dm_media={"video_url": "https://www.instagram.com/reel/DgZTGcthLx0/", "caption": "c"})
+capture.lookup = lambda url: {"found": True, "handle": "@ladwp_watch", "cover_url": ""}
+instagram.repair_dm_links()
+fixed = db.get_check(bad)
+expect(fixed["url"].startswith("https://www.instagram.com/reel/DgZTGcthLx0") and fixed["creator"] == "@ladwp_watch",
+       "an old DM check gets its real link and creator")
 
 print(f"\n{ok} checks passed")

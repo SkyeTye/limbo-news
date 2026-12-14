@@ -1,7 +1,7 @@
 """Share a check: a 9:16 card image and a public page behind a random token.
 
-Design: the share card is the app's verdict card (VerdictCard in CheckView.swift), drawn on the
-check's own glow: handle, claim, "Is it true?" with the trick, the headline in the verdict color,
+Design: the share card is the app's verdict card (VerdictCard in CheckView.swift) as the whole
+picture, 4:5, the check's own glow edge to edge: handle, claim, "Is it true?" with the trick, the headline in the verdict color,
 LIMBO and the number of sources. Change both together so the shared picture matches the app.
 
 card(check) -> PNG bytes. page(check, token, origin) -> HTML. Only 0.7 checks have a card.
@@ -90,7 +90,8 @@ def _wrap(draw, text, font, width, max_lines=None):
     return lines
 
 
-def _background(check):
+def _background(check, W=None, H=None):
+    W, H = W or globals()["W"], H or globals()["H"]
     name = (check.get("data") or {}).get("background")
     im = None
     if name:
@@ -151,22 +152,22 @@ def _tracked_width(d, text, font, tracking):
     return sum(d.textlength(ch, font=font) for ch in text) + tracking * max(0, len(text) - 1)
 
 
+CARD_W, CARD_MIN_H = 1080, 1350   # 4:5, Instagram's tallest feed shape; grows only if the words need it
+
+
 def card(check):
-    """The app's verdict card (VerdictCard's front, CheckView.swift), drawn on the check's own glow, so the picture
-    people share is the card they saw. Same words, fonts, sizes, colors and order; sizes are app points times S."""
+    """The app's verdict card (VerdictCard's front, CheckView.swift) as the whole picture: the check's own glow
+    edge to edge, the card's scrim, then its words. Same words, fonts, sizes, colors and order; app points times S."""
     got = finding_of(check)
     if not got:
         return None
     claim, f = got
     iit = f["is_it_true"]
-    im = _background(check)
-    # the check page's ink wash over the glow
-    im = Image.blend(im, Image.new("RGB", (W, H), INK), .18)
-
     label_c, quote_c = _rgb("#a5a1b8"), _rgb("#dcd8e6")
     verdict = _rgb(verdict_color(check))
-    pad, cw = 22 * S, W - 2 * 20 * S          # the card sits 20pt from the edges, like the app page
-    inner = cw - 2 * pad
+    pad = 28 * S
+    W = CARD_W
+    inner = W - 2 * pad
     mono = _font("GeistMono-Medium.ttf", 11 * S)
     quote_f = _font("Geist-Regular.ttf", 17 * S)
     head = iit["headline"].strip()
@@ -176,34 +177,24 @@ def card(check):
     tk = (f.get("trick") or {}).get("name") or ""
     tf = _font("GeistMono-Medium.ttf", round(10.5 * S))
 
-    probe = ImageDraw.Draw(im)
+    probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
     q_lines = _wrap(probe, f"\u201c{claim.get('claim', '').strip()}\u201d", quote_f, inner, max_lines=7)
     h_lines = _wrap(probe, head, hf, inner, 6)
     q_lh, h_lh = round(17 * S * 1.18) + 2 * S, round(size * S * 1.12)
     content = (11 * S + 8 * S + q_lh * len(q_lines) + 28 * S + 14 * S + 10 * S + h_lh * len(h_lines) + 18 * S + 11 * S)
-    ch = max(440 * S, content + 2 * pad)
-    x0, y0 = 20 * S, (H - ch) // 2
+    H = max(CARD_MIN_H, content + 2 * pad)
 
-    # the card: see-through, a soft scrim inside (black .38 top, .10 at 45%, .42 bottom), a faint white edge
-    a = Image.new("L", (1, ch))
-    for y in range(ch):
-        t = y / max(1, ch - 1)
+    im = _background(check, W, H)
+    # the card's scrim: black .38 at the top, .10 at 45%, .42 at the bottom
+    a = Image.new("L", (1, H))
+    for y in range(H):
+        t = y / max(1, H - 1)
         v = .38 + (.10 - .38) * t / .45 if t < .45 else .10 + (.42 - .10) * (t - .45) / .55
         a.putpixel((0, y), round(v * 255))
-    mask = Image.new("L", (cw, ch), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, cw - 1, ch - 1), radius=22 * S, fill=255)
-    from PIL import ImageChops
-    shade = ImageChops.multiply(a.resize((cw, ch)), mask)
-    region = im.crop((x0, y0, x0 + cw, y0 + ch))
-    region = Image.composite(Image.new("RGB", (cw, ch), (0, 0, 0)), region, shade)
-    im.paste(region, (x0, y0))
-    over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(over).rounded_rectangle((x0, y0, x0 + cw - 1, y0 + ch - 1), radius=22 * S,
-                                           outline=(255, 255, 255, 31), width=S)
-    im = Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
+    im = Image.composite(Image.new("RGB", (W, H), (0, 0, 0)), im, a.resize((W, H)))
     d = ImageDraw.Draw(im)
 
-    x, y = x0 + pad, y0 + pad
+    x, y = pad, pad
     who = handle(check) or "The claim"
     y += 11 * S
     _tracked(d, (x, y), who.upper(), mono, label_c, 1.2 * S)
@@ -213,11 +204,11 @@ def card(check):
         d.text((x, y - 4 * S), line, font=quote_f, fill=quote_c, anchor="ls")
 
     # bottom up: footer, headline, "Is it true?"
-    yb = y0 + ch - pad
+    yb = H - pad
     _tracked(d, (x, yb), "LIMBO", mono, label_c, 1.6 * S)
     n = len(f.get("how_we_know") or [])
     right = "See the full check" + (f" \u00b7 {n} source{'s' if n != 1 else ''}" if n else "")
-    d.text((x0 + cw - pad, yb), right, font=small, fill=label_c, anchor="rs")
+    d.text((W - pad, yb), right, font=small, fill=label_c, anchor="rs")
     yb -= 11 * S + 18 * S
     for line in reversed(h_lines):
         d.text((x, yb), line, font=hf, fill=verdict, anchor="ls")
@@ -229,7 +220,7 @@ def card(check):
         tw = _tracked_width(d, label, tf, 1.1 * S)
         cx = x + w + 8 * S
         d.rounded_rectangle((cx, yb - 13 * S, cx + tw + 16 * S, yb + 5 * S), radius=9 * S,
-                            outline=tuple(round(c * .7 + 0 * .3) for c in verdict), width=S)
+                            outline=tuple(round(c * .7) for c in verdict), width=S)
         _tracked(d, (cx + 8 * S, yb), label, tf, verdict, 1.1 * S)
 
     out = io.BytesIO()
