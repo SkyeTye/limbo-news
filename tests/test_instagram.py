@@ -157,6 +157,15 @@ expect(got["url"] == "https://www.instagram.com/reel/DgZTGcthLx0" or got["url"].
        "a reel's own link in the payload is the post checked")
 expect(not got["hint"]["video_url"], "and isn't downloaded as a video file")
 
+# a shared photo post: Meta is asked for its own link and account
+real_gm = instagram.graph_media
+instagram.graph_media = lambda mid: {"permalink": "https://www.instagram.com/p/DgQQQQQQQQQ/", "username": "signalnews"} if mid == "18136055707832105" else {}
+got = instagram.read_message({"attachments": [{"type": "ig_post", "payload": {
+    "ig_post_media_id": "18136055707832105", "title": "cap", "url": "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1"}}]})
+expect(got["url"].startswith("https://www.instagram.com/p/DgQQQQQQQQQ") and got["hint"]["creator"] == "@signalnews",
+       "a shared photo post gets its real link and creator from Meta")
+expect(instagram.media_id_of(instagram.shortcode("18136055707832105")) == "18136055707832105", "link codes turn back into ids")
+
 # daily limit per sender
 instagram.PER_SENDER_DAY = 2
 dm({"text": "https://www.tiktok.com/@a/video/7400000000000000001"})
@@ -188,5 +197,12 @@ instagram.repair_dm_links()
 fixed = db.get_check(bad)
 expect(fixed["url"].startswith("https://www.instagram.com/reel/DgZTGcthLx0") and fixed["creator"] == "@ladwp_watch",
        "an old DM check gets its real link and creator")
+
+post = db.create_check("https://www.instagram.com/p/" + instagram.shortcode("18136055707832105"), "x", "IG")
+db.merge_check_data(post, dm_media={"images": ["https://lookaside.fbsbx.com/x"], "caption": "c"})
+capture.lookup = lambda url: {"found": True, "handle": "@signalnews", "cover_url": ""}
+instagram.repair_dm_links()
+expect(db.get_check(post)["creator"] == "@signalnews", "an old photo-post DM check is repaired too")
+instagram.graph_media = real_gm
 
 print(f"\n{ok} checks passed")
