@@ -550,26 +550,21 @@ struct CheckCard: View {
         return When.short(d)
     }
 
-    private var answer: (String, Bool) {
-        if check.failed { return ("Didn't finish", false) }
-        if check.noClaim { return ("Nothing to check", false) }
-        if !check.result.isEmpty { return (check.result, true) }
-        return (check.claim, false)
+    /// One preview for every row (Skye, Dec 14): the claim, fastest for recall. A check with no claim says why.
+    private var preview: String {
+        if check.failed && check.claim.isEmpty { return "Didn't finish" }
+        if check.noClaim { return "Nothing to check" }
+        return check.claim.isEmpty ? check.title : check.claim
     }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             CoverThumb(checkID: check.id, name: check.thumb, width: 44, height: 58, radius: 8)
             VStack(alignment: .leading, spacing: 4) {
-                if !check.title.isEmpty {
-                    Text(check.title).font(.geist(12.5, .medium)).foregroundStyle(Wrap.label).lineLimit(1)
-                }
-                let (text, real) = answer
-                Text(text)
-                    .font(real ? .archivo(16.5) : .geist(15, .medium))
-                    .foregroundStyle(real ? Wrap.white : Wrap.meta)
+                Text(preview)
+                    .font(.geist(15, .medium))
+                    .foregroundStyle(Wrap.white)
                     .lineLimit(2)
-                    .minimumScaleFactor(0.85)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
@@ -584,8 +579,7 @@ struct CheckCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(GrainGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(unread ? check.look.track.opacity(0.75) : .white.opacity(0.07), lineWidth: 1))
-        .shadow(color: unread ? check.look.track.opacity(0.45) : .clear, radius: 12)
+            .strokeBorder(unread ? check.look.track.opacity(0.32) : .white.opacity(0.07), lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .accessibilityElement(children: .combine)
     }
