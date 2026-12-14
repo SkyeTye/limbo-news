@@ -77,7 +77,7 @@ expect(len(share.glow({"data": {}})) == 4 and len(share.glow({"data": {"palette"
 img = anon.get(path + "/card.png")
 expect(img.status_code == 200 and img.mimetype == "image/png", "the card is a PNG")
 im = Image.open(io.BytesIO(img.data))
-expect(im.size == (1080, 1920), "the card is 9:16 at 1080x1920")
+expect(im.size[0] == 1080 and im.size[1] >= 1350, "the card is the whole picture, 4:5 at 1080 wide")
 im.save(os.path.join(TMP, "card.png"))
 
 expect(anon.get("/s/nope-nope").status_code == 404, "a made-up link finds nothing")

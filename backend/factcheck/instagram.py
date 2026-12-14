@@ -293,6 +293,11 @@ def shortcode(media_id):
     return out
 
 
+def _is_ig_post(url):
+    u = (url or "").lower()
+    return u.startswith("https://www.instagram.com/") and any(k in u for k in ("/reel/", "/reels/", "/p/", "/tv/"))
+
+
 def read_message(msg):
     """What a DM asks for: {"url", "hint"} for a post to check, {"code"} to link, or {} for anything else."""
     text = msg.get("text") or ""
@@ -302,14 +307,17 @@ def read_message(msg):
     link = capture.clean_url(capture.first_url(text)) if capture.first_url(text) else ""
     for a in msg.get("attachments") or []:
         kind, p = a.get("type") or "", a.get("payload") or {}
+        # Meta's payload "url" is often the post's own instagram.com link (seen Dec 13), not a media file:
+        # then it is the post to check. reel_video_id is not the post's media id, so a link built from it is wrong.
+        page = capture.clean_url(p.get("url") or "") if _is_ig_post(p.get("url")) else ""
         if kind in ("ig_reel", "reel"):
             sc = shortcode(p.get("reel_video_id"))
-            hint = {"video_url": p.get("url") or "", "caption": (p.get("title") or "")[:6000]}
-            return {"url": link or (f"https://www.instagram.com/reel/{sc}/" if sc else ""), "hint": hint}
+            hint = {"video_url": "" if page else p.get("url") or "", "caption": (p.get("title") or "")[:6000]}
+            return {"url": link or page or (f"https://www.instagram.com/reel/{sc}/" if sc else ""), "hint": hint}
         if kind in ("ig_post", "share"):
             sc = shortcode(p.get("ig_post_media_id"))
-            hint = {"images": [p["url"]] if p.get("url") else [], "caption": (p.get("title") or "")[:6000]}
-            return {"url": link or (f"https://www.instagram.com/p/{sc}/" if sc else p.get("url") or ""), "hint": hint}
+            hint = {"images": [p["url"]] if p.get("url") and not page else [], "caption": (p.get("title") or "")[:6000]}
+            return {"url": link or page or (f"https://www.instagram.com/p/{sc}/" if sc else p.get("url") or ""), "hint": hint}
     if link and capture.platform_of(link) in ("IG", "TT", "YT", "X"):
         return {"url": link, "hint": {}}
     return {}
@@ -439,6 +447,29 @@ def _one(msg, mid, igsid, origin, start_check, reply, image=None):
 
 # ---------- the answer, when a check ends ----------
 
+def open_url(cid, origin):
+    return f"{origin}/o/{db.share_token(cid)}"
+
+
+def send_button(igsid, text, url, title="Open in Limbo"):
+    """A short line with one button (Instagram's button template): a link without a preview. Never raises."""
+    tok = access_token()
+    if not tok or not url:
+        return False
+    payload = {"template_type": "button", "text": text[:640],
+               "buttons": [{"type": "web_url", "url": url, "title": title[:20]}]}
+    try:
+        r = requests.post(f"{GRAPH}/{API_VERSION}/{account_id()}/messages", headers={"Authorization": f"Bearer {tok}"},
+                          json={"recipient": {"id": igsid}, "message": {"attachment": {"type": "template", "payload": payload}}},
+                          timeout=20)
+        if not r.ok:
+            note("send", f"button failed {r.status_code} {r.text[:250]}")
+        return r.ok
+    except requests.RequestException as e:
+        note("send", f"button failed: {e}")
+        return False
+
+
 def answer_text(cid, origin):
     check = db.get_check(cid)
     if not check:
@@ -479,13 +510,15 @@ def send_image(igsid, url):
         return False
 
 
-def send_answer(igsid, cid, origin, reply=None, image=None):
-    """The card, then the headline with a link that opens the check in the app (or the web page)."""
+def send_answer(igsid, cid, origin, reply=None, image=None, button=None):
+    """Skye's Dec 13 format: the card picture, then one short button that opens the check in the app.
+    If the picture or the button can't be sent, the old text answer (headline + link) goes instead."""
     text = answer_text(cid, origin)
     if not text:
         return False
-    (image or send_image)(igsid, card_url(cid, origin))
-    (reply or send)(igsid, text)
+    sent_card = (image or send_image)(igsid, card_url(cid, origin))
+    if not ((button or send_button)(igsid, "The full check, with every source.", open_url(cid, origin)) and sent_card):
+        (reply or send)(igsid, text)
     return True
 
 
@@ -520,9 +553,43 @@ def deliver_owed(reply=None, image=None):
             c.execute("update ig_replies set sent_at=? where id=?", (_iso(_now()), r["id"]))
 
 
+def repair_dm_links():
+    """DM checks made before Dec 14 used a wrong link built from reel_video_id, so the post was never found:
+    no creator, no cover. Point them at the post's real link (in their dm_media) and fetch its creator and cover."""
+    with db.conn() as c:
+        rows = [dict(r) for r in c.execute("select id, url, data from checks where data like '%dm_media%'").fetchall()]
+    for r in rows:
+        try:
+            data = json.loads(r["data"] or "{}")
+        except ValueError:
+            continue
+        real = (data.get("dm_media") or {}).get("video_url") or ""
+        if not _is_ig_post(real) or capture.clean_url(real) == r["url"] or data.get("link_repaired"):
+            continue
+        real = capture.clean_url(real)
+        db.update_check(r["id"], url=real, clean_url=real)
+        db.merge_check_data(r["id"], link_repaired=True, dm_media={**data["dm_media"], "video_url": ""})
+        try:
+            post = capture.lookup(real)
+        except Exception:
+            continue
+        if not post.get("found"):
+            continue
+        if post.get("handle"):
+            db.update_check(r["id"], creator=post["handle"])
+        raw = capture.fetch_cover(post["cover_url"], referer=real) if post.get("cover_url") else None
+        if raw:
+            from . import pipeline
+            capture.make_background(raw, pipeline.frames_dir(r["id"]), lambda **kw: db.merge_check_data(r["id"], **kw), cover=True)
+
+
 def _notifier():
     try:
         subscribe()
+    except Exception:
+        traceback.print_exc()
+    try:
+        repair_dm_links()
     except Exception:
         traceback.print_exc()
     while True:
