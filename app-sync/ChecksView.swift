@@ -424,9 +424,11 @@ struct ChecksView: View {
                 .accessibilityLabel("Paste a link and check it")
             }
             }
-            PageNav(page: $page).padding(.top, 4)
+            // The nav stays at the bottom of the screen: while typing, the keyboard covers it (it doesn't ride up).
+            if !linkFocused { PageNav(page: $page).padding(.top, 4).transition(.opacity) }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.86), value: link.isEmpty)
+        .animation(.easeOut(duration: 0.15), value: linkFocused)
         .padding(.horizontal, 24)
         .padding(.top, 30)
         .padding(.bottom, 4)
@@ -727,7 +729,17 @@ struct InstagramLinkSheet: View {
 
 enum LimboPage: String, CaseIterable { case home = "Home", checks = "Checks", documents = "Documents" }
 
-/// The minimal nav under the search field: three words, the current one lit.
+extension LimboPage {
+    var icon: String {
+        switch self {
+        case .home: return "house"
+        case .checks: return "checkmark.seal"
+        case .documents: return "doc.text"
+        }
+    }
+}
+
+/// The minimal nav under the search field: three icons, the current one lit and filled.
 struct PageNav: View {
     @Binding var page: LimboPage
 
@@ -738,13 +750,14 @@ struct PageNav: View {
                     UISelectionFeedbackGenerator().selectionChanged()
                     withAnimation(.easeInOut(duration: 0.2)) { page = p }
                 } label: {
-                    Text(p.rawValue)
-                        .font(.geist(13.5, page == p ? .semibold : .medium))
+                    Image(systemName: page == p ? p.icon + ".fill" : p.icon)
+                        .font(.system(size: 19, weight: .medium))
                         .foregroundStyle(page == p ? Wrap.white : Wrap.label)
-                        .frame(maxWidth: .infinity).frame(height: 30)
+                        .frame(maxWidth: .infinity).frame(height: 36)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(p.rawValue)
                 .accessibilityAddTraits(page == p ? .isSelected : [])
             }
         }
