@@ -876,6 +876,34 @@ def steps_for(check_id, run=None):
     return rows
 
 
+def _steps_rows(q, args):
+    with conn() as c:
+        rows = [dict(r) for r in c.execute(q, args).fetchall()]
+    for r in rows:
+        for k, d in (("settings", {}), ("input", None), ("output", None), ("rules", [])):
+            r[k] = _load(r.get(k), d)
+    return rows
+
+
+def steps_by_run(run):
+    """Every step record of one run across checks (replays: run "replay:<label>")."""
+    return _steps_rows("select * from steps where run=? order by id", [run])
+
+
+def steps_by_ids(ids):
+    ids = [i for i in set(ids or []) if i]
+    if not ids:
+        return []
+    return _steps_rows(f"select * from steps where id in ({','.join('?' * len(ids))})", ids)
+
+
+def replay_labels():
+    with conn() as c:
+        return [dict(r) for r in c.execute("select substr(run, 8) as label, name as step, count(*) as n, round(sum(usd), 4) as usd, "
+                                           "min(started_at) as started_at from steps where run like 'replay:%' "
+                                           "group by run, name order by min(id) desc").fetchall()]
+
+
 def save_search(check_id, query, results, engine="", step_id=None):
     try:
         with conn() as c:
