@@ -20,7 +20,7 @@ from datetime import timedelta
 
 from flask import Blueprint, abort, redirect, g, jsonify, make_response, request, send_file, send_from_directory, session
 
-from . import budget, capture, config, db, followup, instagram, pipeline, research, share, steplog
+from . import budget, capture, config, db, followup, instagram, pipeline, replay, research, share, steplog
 
 bp = Blueprint("factcheck", __name__)
 _fails = defaultdict(deque)
@@ -535,6 +535,41 @@ def dig_deeper(cid):
     db.update_check(cid, status="queued", step="Waiting to dig deeper", error="")
     pipeline.submit(("deeper", cid))
     return jsonify({"ok": True, "id": cid})
+
+
+@bp.route("/api/replays")
+def replays_list():
+    """Step replays run so far (testing): label, step, how many, cost."""
+    _require_web()
+    return jsonify({"replays": db.replay_labels(), "steps": list(replay.STEPS)})
+
+
+@bp.route("/api/replays", methods=["POST"])
+def replays_start():
+    """Replay one model step on saved checks with one change. Body: label, step, checks [ids], and the change:
+    model, effort, prompt ("saved" | "current" | full text), edits [[old, new]], input_edits [[old, new]]."""
+    _require_web()
+    body = request.get_json(silent=True) or {}
+    label = re.sub(r"[^a-z0-9_-]", "", (body.get("label") or "").lower())[:40]
+    checks = [c for c in body.get("checks") or [] if isinstance(c, str)][:50]
+    if not label or not checks:
+        return jsonify({"error": "Give a label (letters, numbers, - or _) and at least one check id."}), 400
+    try:
+        budget.ensure_ai()
+        spec = {k: body[k] for k in ("model", "effort", "prompt", "edits", "input_edits") if body.get(k) is not None}
+        job = replay.start(label, body.get("step") or "", checks, spec)
+    except budget.BudgetError as e:
+        return jsonify({"error": e.public}), 429
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True, "label": label, "job": job})
+
+
+@bp.route("/api/replays/<label>")
+def replays_get(label):
+    """Old against new for each check in a replay, with cost and time."""
+    _require_web()
+    return jsonify(replay.results(label))
 
 
 @bp.route("/api/check/<cid>/retry", methods=["POST"])
