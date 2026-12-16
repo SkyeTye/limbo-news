@@ -797,6 +797,8 @@ def start_from_dm(url, hint, invite_id):
     cid = db.create_check(url, url, capture.platform_of(url), via="instagram")
     db.merge_check_data(cid, pipeline="quick", **({"by": invite_id} if invite_id else {}),
                         **({"dm_media": hint} if hint else {}))
+    if (hint or {}).get("creator"):  # Meta told us whose post it is; the lookup may not find it
+        db.update_check(cid, creator=hint["creator"])
     pipeline.submit(("check", cid))
     return cid, "queued", "Got it. Checking now. I'll send the answer here in about a minute."
 

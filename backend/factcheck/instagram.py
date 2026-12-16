@@ -293,6 +293,33 @@ def shortcode(media_id):
     return out
 
 
+def media_id_of(code):
+    """The number a link code was built from (shortcode's inverse)."""
+    n = 0
+    for ch in code or "":
+        i = _SHORTCODE.find(ch)
+        if i < 0:
+            return ""
+        n = n * 64 + i
+    return str(n) if n else ""
+
+
+def graph_media(media_id):
+    """Ask Meta for a shared post's own link and its account (ig_post payloads carry only a CDN picture).
+    Returns {"permalink", "username"} or {}. Never raises."""
+    tok = access_token()
+    if not tok or not str(media_id or "").isdigit():
+        return {}
+    try:
+        r = requests.get(f"{GRAPH}/{API_VERSION}/{media_id}", params={"fields": "permalink,username", "access_token": tok},
+                         timeout=8)
+        note("media", f"{media_id} {r.status_code} {r.text[:200]}")
+        return r.json() if r.ok else {}
+    except (requests.RequestException, ValueError) as e:
+        note("media", f"{media_id} failed: {e}")
+        return {}
+
+
 def _is_ig_post(url):
     u = (url or "").lower()
     return u.startswith("https://www.instagram.com/") and any(k in u for k in ("/reel/", "/reels/", "/p/", "/tv/"))
@@ -315,6 +342,12 @@ def read_message(msg):
             hint = {"video_url": "" if page else p.get("url") or "", "caption": (p.get("title") or "")[:6000]}
             return {"url": link or page or (f"https://www.instagram.com/reel/{sc}/" if sc else ""), "hint": hint}
         if kind in ("ig_post", "share"):
+            if not page and p.get("ig_post_media_id"):
+                got = graph_media(str(p["ig_post_media_id"]).split("_")[0])
+                page = capture.clean_url(got["permalink"]) if _is_ig_post(got.get("permalink")) else ""
+                if page and got.get("username"):
+                    return {"url": link or page, "hint": {"images": [], "caption": (p.get("title") or "")[:6000],
+                                                          "creator": "@" + got["username"].lstrip("@")}}
             sc = shortcode(p.get("ig_post_media_id"))
             hint = {"images": [p["url"]] if p.get("url") and not page else [], "caption": (p.get("title") or "")[:6000]}
             return {"url": link or page or (f"https://www.instagram.com/p/{sc}/" if sc else p.get("url") or ""), "hint": hint}
@@ -563,8 +596,13 @@ def repair_dm_links():
             data = json.loads(r["data"] or "{}")
         except ValueError:
             continue
+        if data.get("link_repaired"):
+            continue
         real = (data.get("dm_media") or {}).get("video_url") or ""
-        if not _is_ig_post(real) or capture.clean_url(real) == r["url"] or data.get("link_repaired"):
+        if not _is_ig_post(real):  # a photo post: ask Meta for the post its wrong link was built from
+            code = r["url"].rstrip("/").rsplit("/", 1)[-1]
+            real = graph_media(media_id_of(code)).get("permalink") or "" if len(code) < 11 else ""
+        if not _is_ig_post(real) or capture.clean_url(real) == r["url"]:
             continue
         real = capture.clean_url(real)
         db.update_check(r["id"], url=real, clean_url=real)
