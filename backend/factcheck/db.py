@@ -255,6 +255,14 @@ create table if not exists rework_answers (
   answers text default '{}',
   updated_at text not null
 );
+-- Cases a beta tester made from any check (⋯ > Make it a case study).
+create table if not exists rework_cases (
+  id text primary key,
+  check_id text not null,
+  title text default '',
+  who text default '',
+  created_at text not null
+);
 create table if not exists app_devices (
   id text primary key,
   invite_id text not null,
@@ -1196,3 +1204,15 @@ def save_rework_answers(case_id, answers):
                   "on conflict(case_id) do update set answers=excluded.answers, updated_at=excluded.updated_at",
                   (case_id, _dump(merged), t))
     return merged, t
+
+
+def rework_cases_added():
+    with conn() as c:
+        return [dict(r) for r in c.execute("select * from rework_cases order by created_at").fetchall()]
+
+
+def add_rework_case(case_id, check_id, title="", who=""):
+    """Idempotent: one case per check."""
+    with conn() as c:
+        c.execute("insert or ignore into rework_cases (id, check_id, title, who, created_at) values (?,?,?,?,?)",
+                  (case_id, check_id, title or "", who or "", now()))

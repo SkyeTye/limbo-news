@@ -827,6 +827,19 @@ def rework_get():
     return jsonify(rework.workspace())
 
 
+@bp.route("/api/check/<cid>/case-study", methods=["POST"])
+def rework_from_check(cid):
+    """Turn any check into a research rework case (beta testers, from the check's ⋯ menu)."""
+    _require_beta()
+    if not rework.ON:
+        return jsonify({"error": "The research rework workspace is off."}), 404
+    try:
+        case_id = rework.case_for_check(cid, who=(_app_device() or {}).get("name", "Website"))
+    except KeyError:
+        abort(404)
+    return jsonify({"ok": True, "id": case_id})
+
+
 @bp.route("/api/rework/<case_id>", methods=["POST"])
 def rework_save(case_id):
     """Save some of a case's answers (only the fields sent change). The app calls this as you type."""

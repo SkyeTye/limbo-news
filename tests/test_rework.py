@@ -45,3 +45,15 @@ rework.ON = False
 assert client.get("/api/rework").status_code == 404
 assert client.get("/api/app/me").get_json()["rework"] is False
 print("rework: all checks passed")
+
+# Any check can become a case study, once
+rework.ON = True
+r = client.post(f"/api/check/{cid}/case-study").get_json()
+assert r["ok"] and r["id"] == "chk-" + cid, r
+assert client.post(f"/api/check/{cid}/case-study").get_json()["id"] == r["id"]
+w = client.get("/api/rework").get_json()
+added = [c for c in w["cases"] if c["id"] == r["id"]]
+assert len(added) == 1 and added[0]["checks"][0]["id"] == cid and added[0]["type"] == "Added from a check"
+assert client.post(f"/api/rework/{r['id']}", json={"answers": {"followups": "Who paid for it?"}}).status_code == 200
+assert client.post("/api/check/nope/case-study").status_code == 404
+print("rework: case study from a check passed")
