@@ -81,10 +81,31 @@ def _check_id(prefix):
     return r["id"] if r else ""
 
 
+def all_cases():
+    """The planned cases, then any a beta tester made from a check, oldest first."""
+    added = [{"id": r["id"], "type": "Added from a check", "title": r["title"] or "A check", "checks": [r["check_id"]],
+              "why": f"Made a case study by {r['who'] or 'a tester'}."} for r in db.rework_cases_added()]
+    return CASES + added
+
+
+def case_for_check(check_id, who=""):
+    """Turn any check into a case study. Returns the case id (the same one if it already is a case)."""
+    for case in CASES:
+        if any(check_id.startswith(p) for p in case["checks"]):
+            return case["id"]
+    ch = db.get_check(check_id)
+    if not ch:
+        raise KeyError(check_id)
+    title = (ch.get("title") or ((ch.get("data") or {}).get("finding") or {}).get("title") or "").strip()
+    case_id = "chk-" + check_id
+    db.add_rework_case(case_id, check_id, title=title[:120], who=who)
+    return case_id
+
+
 def workspace():
     saved = db.rework_answers()
     cases = []
-    for case in CASES:
+    for case in all_cases():
         checks = []
         for p in case["checks"]:
             cid = _check_id(p)
@@ -106,7 +127,7 @@ def workspace():
 
 
 def save(case_id, answers):
-    if case_id not in {c["id"] for c in CASES}:
+    if case_id not in {c["id"] for c in all_cases()}:
         raise KeyError(case_id)
     clean = {k: str(v)[:20000] for k, v in (answers or {}).items() if k in FIELD_KEYS}
     return db.save_rework_answers(case_id, clean)
