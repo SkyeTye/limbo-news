@@ -39,6 +39,8 @@ FIELDS = [
      "prompt": "Yes, partly or no. If yes, which part does the origin settle by itself?"},
     {"key": "time", "label": "Time and the key search",
      "prompt": "Roughly how long it took, and the one search or step that cracked it."},
+    {"key": "followups", "label": "Your follow-up questions",
+     "prompt": "What would you ask next after this check? One question per line. These get compared with Limbo's own Keep asking questions."},
     {"key": "notes", "label": "Notes",
      "prompt": "Anything else: what surprised you, what Limbo should learn from this case."},
 ]
