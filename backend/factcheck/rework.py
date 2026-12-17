@@ -66,6 +66,9 @@ CASES = [
      "why": "The creator's own test as firsthand evidence."},
     {"id": "mutated", "type": "Mutated across creators", "title": "AI labs cracked RSA encryption",
      "checks": ["6c5d4b05", "2746e4f8", "f54630fb"], "why": "A rumor credited to the Guardian, checked three times."},
+    {"id": "many_claims", "type": "Many small claims", "title": "A reel packed with small claims", "checks": [],
+     "url": "https://www.instagram.com/reel/DhC3p2GInTd/",
+     "why": "No single claim stands out. Which one did the viewer mean, and should Limbo check one, all, or let them pick?"},
 ]
 
 
@@ -87,6 +90,11 @@ def workspace():
             if ch:
                 checks.append({"id": cid, "url": ch.get("clean_url") or ch.get("url") or "", "creator": ch.get("creator") or "",
                                "platform": ch.get("platform") or ""})
+        if case.get("url"):  # a case with no check yet: links to Limbo's check of it as soon as one exists
+            from .capture import clean_url
+            ch = db.find_check_by_url(clean_url(case["url"]))
+            checks.append({"id": ch["id"] if ch else "", "url": case["url"], "creator": (ch or {}).get("creator") or "",
+                           "platform": "instagram"})
         s = saved.get(case["id"]) or {}
         answers = {k: v for k, v in (s.get("answers") or {}).items() if k in FIELD_KEYS}
         cases.append({**{k: case[k] for k in ("id", "type", "title", "why")}, "checks": checks, "answers": answers,
