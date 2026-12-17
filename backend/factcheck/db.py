@@ -237,6 +237,24 @@ create table if not exists app_invites (
   redeemed_at text default '',
   revoked integer default 0
 );
+-- Beta testers flag a check, or one part of it, when something feels off (research rework, Dec 2026).
+create table if not exists flags (
+  id integer primary key autoincrement,
+  check_id text not null,
+  part text default '',
+  categories text default '[]',
+  note text default '',
+  device_id text default '',
+  who text default '',
+  created_at text not null
+);
+create index if not exists flags_check on flags(check_id);
+-- Skye's own research on the rework cases, saved as he types. Dropped when the rework phase ends.
+create table if not exists rework_answers (
+  case_id text primary key,
+  answers text default '{}',
+  updated_at text not null
+);
 create table if not exists app_devices (
   id text primary key,
   invite_id text not null,
@@ -327,7 +345,8 @@ def init():
             # Columns added after the first deploy (databases created earlier lack them).
             for table, col, decl in [("hops", "source_type", "text default ''"), ("hops", "compare", "text default ''"),
                                      ("hops", "paraphrase", "text default ''"), ("hops", "source_name", "text default ''"),
-                                     ("checks", "archived", "integer default 0"), ("audit", "step_id", "integer")]:
+                                     ("checks", "archived", "integer default 0"), ("audit", "step_id", "integer"),
+                                     ("app_invites", "beta", "integer default 0")]:
                 cols = {r[1] for r in con.execute(f"pragma table_info({table})").fetchall()}
                 if col not in cols:
                     con.execute(f"alter table {table} add column {col} {decl}")
@@ -989,7 +1008,7 @@ def app_device_for_token(token):
     if not token or len(token) < 20:
         return None
     with conn() as c:
-        r = c.execute("select d.id, d.invite_id, d.device, d.last_seen, i.name, i.admin from app_devices d "
+        r = c.execute("select d.id, d.invite_id, d.device, d.last_seen, i.name, i.admin, i.beta from app_devices d "
                       "join app_invites i on i.id=d.invite_id where d.token_hash=? and d.revoked=0 and i.revoked=0",
                       (_hash(token),)).fetchone()
         if not r:
@@ -1139,3 +1158,41 @@ def similar_claims(text, min_overlap=0.6, limit=3, exclude_check=""):
             r["changed"], r["source_ids"], r["overlap"] = _load(r.get("changed"), []), _load(r.get("source_ids"), []), round(overlap, 2)
             out.append(r)
     return sorted(out, key=lambda r: -r["overlap"])[:limit]
+
+
+# ---------- beta flags + the research rework workspace ----------
+
+def add_flag(check_id, part="", categories=(), note="", device_id="", who=""):
+    with conn() as c:
+        cur = c.execute("insert into flags (check_id, part, categories, note, device_id, who, created_at) values (?,?,?,?,?,?,?)",
+                        (check_id, part or "", _dump(list(categories)), note or "", device_id or "", who or "", now()))
+        return cur.lastrowid
+
+
+def list_flags(check_id=None, limit=500):
+    q, args = "select * from flags", []
+    if check_id:
+        q, args = q + " where check_id=?", [check_id]
+    with conn() as c:
+        rows = [dict(r) for r in c.execute(q + " order by id desc limit ?", args + [limit]).fetchall()]
+    for r in rows:
+        r["categories"] = _load(r.get("categories"), [])
+    return rows
+
+
+def rework_answers():
+    with conn() as c:
+        rows = c.execute("select case_id, answers, updated_at from rework_answers").fetchall()
+    return {r["case_id"]: {"answers": _load(r["answers"], {}) or {}, "updated_at": r["updated_at"]} for r in rows}
+
+
+def save_rework_answers(case_id, answers):
+    """Merge: only the fields sent change, so two quick saves never wipe each other."""
+    with conn() as c:
+        r = c.execute("select answers from rework_answers where case_id=?", (case_id,)).fetchone()
+        merged = {**((_load(r["answers"], {}) or {}) if r else {}), **answers}
+        t = now()
+        c.execute("insert into rework_answers (case_id, answers, updated_at) values (?,?,?) "
+                  "on conflict(case_id) do update set answers=excluded.answers, updated_at=excluded.updated_at",
+                  (case_id, _dump(merged), t))
+    return merged, t

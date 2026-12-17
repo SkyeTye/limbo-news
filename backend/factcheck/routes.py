@@ -20,7 +20,7 @@ from datetime import timedelta
 
 from flask import Blueprint, abort, redirect, g, jsonify, make_response, request, send_file, send_from_directory, session
 
-from . import budget, capture, config, db, followup, instagram, pipeline, replay, research, share, steplog
+from . import budget, capture, config, db, followup, instagram, pipeline, replay, research, rework, share, steplog
 
 bp = Blueprint("factcheck", __name__)
 _fails = defaultdict(deque)
@@ -774,8 +774,70 @@ def app_me():
     _require()
     d = _app_device() or {"name": "Website", "admin": True}
     u = budget.summary()  # testers share the daily check limit, so the app can warn before it runs out
+    beta = _is_beta()
     return jsonify({"name": d["name"], "admin": d["admin"], "checks_today": u["today"]["checks"],
-                    "daily_limit": u["limits"]["checks_per_day"]})
+                    "daily_limit": u["limits"]["checks_per_day"], "beta": beta, "rework": beta and rework.ON,
+                    "flag_categories": rework.FLAG_CATEGORIES if beta else []})
+
+
+def _is_beta():
+    """Beta testers: the website, admin invites (Skye), and invites marked beta."""
+    if _authed():
+        return True
+    d = _app_device() or {}
+    return bool(d.get("admin") or d.get("beta"))
+
+
+def _require_beta():
+    _require()
+    if not _is_beta():
+        abort(403)
+
+
+@bp.route("/api/check/<cid>/flag", methods=["POST"])
+def flag_check(cid):
+    """A beta tester flags a check, or one part of it, when something feels off."""
+    _require_beta()
+    if not db.get_check(cid):
+        abort(404)
+    body = request.get_json(silent=True) or {}
+    cats = [c for c in body.get("categories") or [] if c in rework.FLAG_KEYS]
+    note = (body.get("note") or "").strip()[:2000]
+    if not cats and not note:
+        return jsonify({"error": "Pick what seems wrong, or add a note."}), 400
+    d = _app_device() or {}
+    fid = db.add_flag(cid, part=(body.get("part") or "")[:200], categories=cats, note=note,
+                      device_id=d.get("id", ""), who=d.get("name", "Website"))
+    return jsonify({"ok": True, "id": fid})
+
+
+@bp.route("/api/flags")
+def flags_list():
+    """Every flag, newest first (or one check's with ?check=)."""
+    _require_beta()
+    return jsonify({"flags": db.list_flags(request.args.get("check") or None), "categories": rework.FLAG_CATEGORIES})
+
+
+@bp.route("/api/rework")
+def rework_get():
+    """The research rework workspace: the cases, the form, and what's been typed so far."""
+    _require_beta()
+    if not rework.ON:
+        return jsonify({"error": "The research rework workspace is off."}), 404
+    return jsonify(rework.workspace())
+
+
+@bp.route("/api/rework/<case_id>", methods=["POST"])
+def rework_save(case_id):
+    """Save some of a case's answers (only the fields sent change). The app calls this as you type."""
+    _require_beta()
+    if not rework.ON:
+        return jsonify({"error": "The research rework workspace is off."}), 404
+    try:
+        answers, at = rework.save(case_id, (request.get_json(silent=True) or {}).get("answers") or {})
+    except KeyError:
+        abort(404)
+    return jsonify({"ok": True, "updated_at": at})
 
 
 @bp.route("/api/app/signout", methods=["POST"])
