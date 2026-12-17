@@ -68,6 +68,8 @@ CASES = [
      "why": "The creator's own test as firsthand evidence."},
     {"id": "mutated", "type": "Mutated across creators", "title": "AI labs cracked RSA encryption",
      "checks": ["6c5d4b05", "2746e4f8", "f54630fb"], "why": "A rumor credited to the Guardian, checked three times."},
+    {"id": "dependent_parts", "type": "Parts that depend on each other", "title": "LA lost track of $2.4B in homeless spending",
+     "checks": ["2c8c967d"], "why": "Who lost track of it only matters if the $2.4B audit finding holds. What happens to part 2 if part 1 fails?"},
     {"id": "many_claims", "type": "Many small claims", "title": "A reel packed with small claims", "checks": [],
      "url": "https://www.instagram.com/reel/DhC3p2GInTd/",
      "why": "No single claim stands out. Which one did the viewer mean, and should Limbo check one, all, or let them pick?"},
