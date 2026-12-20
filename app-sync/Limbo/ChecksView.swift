@@ -41,8 +41,6 @@ struct ChecksView: View {
     @State private var page: LimboPage = .checks
     @State private var pageChosen = false
     @State private var deck: ReaderDeck?
-    /// How far you've pulled the search bar down while typing (let go far enough and the keyboard goes away).
-    @State private var barPull: CGFloat = 0
 
     enum DateFilter: String, CaseIterable, Identifiable {
         case all = "Any time", today = "Today", week = "Past week", month = "Past month"
@@ -452,17 +450,13 @@ struct ChecksView: View {
                 .padding(.top, 30)
                 .ignoresSafeArea(edges: .bottom)
         }
-        // While typing, pull the bar down to put it (and the keyboard) away. It follows your finger a little, then drops.
+        // While typing, pull the bar down to put it (and the keyboard) away: as soon as the pull starts, the keyboard
+        // drops and the bar rides down with it, so the bar never slides behind the keyboard.
         // A drag, not a tap, and simultaneous, so the field and the paste button still get their taps.
-        .offset(y: barPull)
         .simultaneousGesture(DragGesture(minimumDistance: 10)
             .onChanged { v in
-                guard linkFocused, v.translation.height > 0, v.translation.height > abs(v.translation.width) else { return }
-                barPull = v.translation.height * 0.5
-            }
-            .onEnded { v in
-                if linkFocused && (v.translation.height > 40 || v.predictedEndTranslation.height > 140) { linkFocused = false }
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { barPull = 0 }
+                guard linkFocused, v.translation.height > 12, v.translation.height > abs(v.translation.width) else { return }
+                linkFocused = false
             })
     }
 

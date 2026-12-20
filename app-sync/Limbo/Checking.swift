@@ -187,9 +187,12 @@ struct RevealScreen: View {
                     .onAppear { width = w }
                     .onChange(of: w) { _, nw in width = nw }
                 }
+                // The dots slide with the cards: how lit and wide each one is follows your finger (and the snap after it).
+                let progress = CGFloat(at) - drag / max(width, 1)
                 HStack(spacing: 6) {
                     ForEach(0..<all.count, id: \.self) { i in
-                        Capsule().fill(i == at ? Wrap.white : .white.opacity(0.3)).frame(width: i == at ? 18 : 6, height: 6)
+                        let near = max(0, 1 - abs(CGFloat(i) - progress))
+                        Capsule().fill(.white.opacity(0.3 + 0.7 * near)).frame(width: 6 + 12 * near, height: 6)
                     }
                 }
                 .padding(.bottom, 8)
