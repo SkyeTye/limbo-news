@@ -105,6 +105,11 @@ struct ChecksView: View {
                 Text("It's gone for good. This can't be undone.")
             }
             .sheet(item: $deck) { d in ReaderSheet(deck: d, highlight: Wrap.purple) }
+            // Opening a check (or coming back from one) puts the keyboard away, so it's never left up without the search bar.
+            .onChange(of: path) { _, _ in
+                linkFocused = false
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
             .onChange(of: link) { _, _ in if (page == .home || page == .account) && searching { page = .checks } }
             .onChange(of: model.loaded) { _, loaded in
                 // Home is the start page once you've checked enough videos (Beta).
