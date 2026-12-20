@@ -450,12 +450,12 @@ struct ChecksView: View {
                 .padding(.top, 30)
                 .ignoresSafeArea(edges: .bottom)
         }
-        // While typing, pull the bar down to put it (and the keyboard) away: as soon as the pull starts, the keyboard
+        // While typing, pull the bar down (a deliberate pull, about 45 points) to put it and the keyboard away: then the keyboard
         // drops and the bar rides down with it, so the bar never slides behind the keyboard.
         // A drag, not a tap, and simultaneous, so the field and the paste button still get their taps.
         .simultaneousGesture(DragGesture(minimumDistance: 10)
             .onChanged { v in
-                guard linkFocused, v.translation.height > 12, v.translation.height > abs(v.translation.width) else { return }
+                guard linkFocused, v.translation.height > 45, v.translation.height > abs(v.translation.width) * 1.5 else { return }
                 linkFocused = false
             })
     }

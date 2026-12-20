@@ -143,6 +143,9 @@ struct RevealScreen: View {
     @State private var drag: CGFloat = 0
     @State private var width: CGFloat = 390
     @State private var settling = false
+    /// A slide that's still animating: its step, and a token so a stale finish is ignored once a quick swipe took over.
+    @State private var pending = 0
+    @State private var moveToken = 0
     @EnvironmentObject private var session: Session
     @AppStorage("limbo.beta.flagging") private var flagging = true
     @State private var flagTarget: FlagTarget?
@@ -204,11 +207,11 @@ struct RevealScreen: View {
         .gesture(DragGesture(minimumDistance: 8)
             .onChanged { v in
                 guard !settling, abs(v.translation.width) > abs(v.translation.height) else { return }
+                commitPending()  // swiping again mid-slide: finish the last one now, so you can go as fast as you like
                 // Past the first card there's nothing to pull in from the left: it gives a little, like a rubber band.
                 drag = (at == 0 && v.translation.width > 0) ? v.translation.width * 0.3 : v.translation.width
             }
             .onEnded { v in
-                guard !settling else { return }
                 let t = v.translation.width, flung = v.predictedEndTranslation.width
                 if t < -width * 0.25 || (flung < -width * 0.5 && t < 0) { next(all.count) }
                 else if at > 0 && (t > width * 0.25 || (flung > width * 0.5 && t > 0)) { back() }
@@ -248,7 +251,8 @@ struct RevealScreen: View {
     }
 
     private func next(_ count: Int) {
-        guard !settling else { return }
+        guard !settling else { return }  // only the last card's exit blocks; it's on its way to the check page
+        commitPending()
         UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
         if at + 1 >= count {  // the last card slides away into the check page
             settling = true
@@ -259,19 +263,29 @@ struct RevealScreen: View {
     }
 
     private func back() {
-        guard at > 0, !settling else { return }
+        guard !settling else { return }
+        commitPending()
+        guard at > 0 else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
         move(by: -1)
     }
 
     /// Finish the slide from wherever your finger left it, then make the next card the current one (no jump: it's already in place).
     private func move(by step: Int) {
-        settling = true
+        pending = step
+        moveToken += 1
+        let token = moveToken
         withAnimation(.spring(response: 0.38, dampingFraction: 0.9)) { drag = -CGFloat(step) * width } completion: {
-            var t = Transaction(); t.disablesAnimations = true
-            withTransaction(t) { at += step; drag = 0 }
-            settling = false
+            if token == moveToken { commitPending() }
         }
+    }
+
+    /// Land a slide that's still moving right away (the next card becomes current), so a new swipe or tap starts from it.
+    private func commitPending() {
+        guard pending != 0 else { return }
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) { at += pending; drag = 0 }
+        pending = 0
     }
 
     @ViewBuilder private func card(_ b: Beat) -> some View {
