@@ -108,8 +108,9 @@ struct ChecksView: View {
             // Opening a check (or coming back from one) puts the keyboard away, so it's never left up without the search bar.
             .onChange(of: path) { _, _ in
                 linkFocused = false
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                closeKeyboard()
             }
+            .closesKeyboard(when: [deck != nil, shareURL != nil])
             .onChange(of: link) { _, _ in if (page == .home || page == .account) && searching { page = .checks } }
             .onChange(of: model.loaded) { _, loaded in
                 // Home is the start page once you've checked enough videos (Beta).
@@ -455,14 +456,7 @@ struct ChecksView: View {
                 .padding(.top, 30)
                 .ignoresSafeArea(edges: .bottom)
         }
-        // While typing, pull the bar down (a deliberate pull, about 45 points) to put it and the keyboard away: then the keyboard
-        // drops and the bar rides down with it, so the bar never slides behind the keyboard.
-        // A drag, not a tap, and simultaneous, so the field and the paste button still get their taps.
-        .simultaneousGesture(DragGesture(minimumDistance: 10)
-            .onChanged { v in
-                guard linkFocused, v.translation.height > 45, v.translation.height > abs(v.translation.width) * 1.5 else { return }
-                linkFocused = false
-            })
+        .pullDownClosesKeyboard($linkFocused)
     }
 
     private func start() async {

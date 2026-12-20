@@ -462,6 +462,8 @@ struct ReaderSheet: View {
         }
         .background(Ink.paper)
         .onChange(of: page) { _, _ in UISelectionFeedbackGenerator().selectionChanged() }
+        .closesKeyboard(when: page)
+        .onDisappear { closeKeyboard() }
         .onAppear { page = min(deck.start, max(deck.items.count - 1, 0)) }
         .presentationDetents([.large])
         .presentationBackground(Ink.paper)
@@ -566,6 +568,8 @@ struct ReaderPage: View {
                 .padding(.horizontal, 12)
                 .frame(height: 38)
                 .background(Ink.paperInk.opacity(0.06), in: Capsule())
+                .contentShape(Capsule())
+                .pullDownClosesKeyboardInSheet($findFocused)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }

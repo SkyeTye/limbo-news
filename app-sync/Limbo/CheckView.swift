@@ -214,6 +214,8 @@ struct CheckView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .closesKeyboard(when: [source != nil, startedOpen, shareBundle != nil, cardPicture != nil, deck != nil,
+                               showFlag, openPart != nil, showReveal, confirmStop])
         .task(id: checkID) { await loadFollowups() }
         .task(id: followups.contains { $0.status == "researching" }) {
             // A research round is running: check on it every few seconds until it's done.
@@ -833,6 +835,8 @@ struct CheckView: View {
             .padding(.trailing, 6)
             .frame(height: 44)
             .background(Wrap.toggle, in: Capsule())
+            .contentShape(Capsule())
+            .pullDownClosesKeyboard($askFocused)
         }
         }
         .animation(.easeInOut(duration: 0.2), value: crossSuggestion?.1)
