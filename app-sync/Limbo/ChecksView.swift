@@ -41,6 +41,8 @@ struct ChecksView: View {
     @State private var page: LimboPage = .checks
     @State private var pageChosen = false
     @State private var deck: ReaderDeck?
+    /// How far you've pulled the search bar down while typing (let go far enough and the keyboard goes away).
+    @State private var barPull: CGFloat = 0
 
     enum DateFilter: String, CaseIterable, Identifiable {
         case all = "Any time", today = "Today", week = "Past week", month = "Past month"
@@ -81,6 +83,11 @@ struct ChecksView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { pasteBar }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: String.self) { id in
+                if id == ReworkRoute.hub {
+                    ReworkHub(open: { path.append($0) })
+                } else if let caseID = ReworkRoute.parse(id) {
+                    ReworkCaseView(caseID: caseID, open: { path.append($0) })
+                } else {
                 // .id: a new check in the same spot is a new page, not the old one kept on screen
                 CheckView(checkID: id, open: { path.append($0) },
                           replace: { new in
@@ -90,6 +97,7 @@ struct ChecksView: View {
                           },
                           home: { path.removeAll(); Task { await model.load() } })
                 .id(id)
+                }
             }
             .confirmationDialog("Delete this check?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
                                 titleVisibility: .visible, presenting: pendingDelete) { c in
@@ -444,6 +452,18 @@ struct ChecksView: View {
                 .padding(.top, 30)
                 .ignoresSafeArea(edges: .bottom)
         }
+        // While typing, pull the bar down to put it (and the keyboard) away. It follows your finger a little, then drops.
+        // A drag, not a tap, and simultaneous, so the field and the paste button still get their taps.
+        .offset(y: barPull)
+        .simultaneousGesture(DragGesture(minimumDistance: 10)
+            .onChanged { v in
+                guard linkFocused, v.translation.height > 0, v.translation.height > abs(v.translation.width) else { return }
+                barPull = v.translation.height * 0.5
+            }
+            .onEnded { v in
+                if linkFocused && (v.translation.height > 40 || v.predictedEndTranslation.height > 140) { linkFocused = false }
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { barPull = 0 }
+            })
     }
 
     private func start() async {

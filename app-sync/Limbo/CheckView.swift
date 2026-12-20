@@ -72,6 +72,9 @@ struct CheckView: View {
     @State private var confirmStop = false
     /// The findings, one card at a time: the first time a finished check opens, or Replay.
     @State private var showReveal = false
+    @EnvironmentObject private var session: Session
+    @AppStorage("limbo.beta.flagging") private var flagging = true
+    @State private var showFlag = false
     @FocusState private var askFocused: Bool
 
     private var look: CheckLook { model.check?.look ?? CheckLook(checkID: checkID, data: .null) }
@@ -256,6 +259,9 @@ struct CheckView: View {
             if let c = model.check, c.status == "done" { _ = await CardCache.get(c.id) }
         }
         .sheet(item: $deck) { d in ReaderSheet(deck: d, highlight: look.track) }
+        .sheet(isPresented: $showFlag) {
+            if let c = model.check { FlagSheet(check: c, categories: session.flagCategories) }
+        }
         .sheet(item: $openPart) { f in
             if let c = model.check { PartFileSheet(folder: f, check: c, highlight: look.track) }
         }
@@ -401,6 +407,18 @@ struct CheckView: View {
                             Button("Replay the findings", systemImage: "play") { withAnimation(.easeInOut(duration: 0.35)) { showReveal = true } }
                         }
                         Button("Check again", systemImage: "arrow.clockwise") { retry(c) }
+                        if session.beta && flagging {
+                            Button("Flag something off", systemImage: "flag") { showFlag = true }
+                        }
+                        if session.rework {
+                            Button("Make it a case study", systemImage: "flask") {
+                                Task {
+                                    if let r = try? await LimboAPI.post("/api/check/\(c.id)/case-study"), !r["id"].string.isEmpty {
+                                        open(ReworkRoute.caseID(r["id"].string))
+                                    }
+                                }
+                            }
+                        }
                     } label: {
                         Group {
                             if sharing { ProgressView().tint(Wrap.white) } else { Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold)) }
