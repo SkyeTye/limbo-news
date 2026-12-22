@@ -13,3 +13,6 @@ pypdf>=4.0.0
 numpy>=1.26
 Pillow>=10.0
 pillow-heif>=0.16  # Instagram sometimes sends HEIC pictures
+# Live Activity updates (Apple's push service needs HTTP/2 and signed tokens)
+httpx[http2]>=0.27
+cryptography>=42

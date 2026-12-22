@@ -20,7 +20,7 @@ from datetime import timedelta
 
 from flask import Blueprint, abort, redirect, g, jsonify, make_response, request, send_file, send_from_directory, session
 
-from . import budget, capture, config, db, followup, instagram, pipeline, replay, research, rework, share, steplog
+from . import budget, capture, config, db, followup, instagram, pipeline, push, replay, research, rework, share, steplog
 
 bp = Blueprint("factcheck", __name__)
 _fails = defaultdict(deque)
@@ -39,6 +39,7 @@ def register(app, research_queue=None, storage=None):
     app.register_blueprint(bp)
     pipeline.start_worker()
     instagram.start()
+    push.start()
 
 
 # ---------- auth ----------
@@ -302,6 +303,23 @@ def cancel(cid):
     else:
         db.update_check(cid, step="Stopping")
     return jsonify({"ok": True})
+
+
+@bp.route("/api/check/<cid>/live", methods=["POST"])
+def live_activity(cid):
+    """The app hands over a Live Activity's push token, so it keeps moving while the app is closed."""
+    _require()
+    device = _app_device()
+    if not device:
+        abort(403)
+    if not db.get_check(cid):
+        abort(404)
+    b = request.get_json(silent=True) or {}
+    token, bundle = str(b.get("token") or "").lower(), str(b.get("bundle") or "")
+    if not re.fullmatch(r"[0-9a-f]{32,400}", token) or not push.bundle_ok(bundle):
+        return jsonify({"error": "That isn't a Live Activity token."}), 400
+    db.live_add(token, cid, device["id"], bundle, bool(b.get("sandbox")))
+    return jsonify({"ok": True, "push": push.ready()})  # push false: no Apple key yet, only the open app updates it
 
 
 @bp.route("/api/check/<cid>", methods=["DELETE"])
