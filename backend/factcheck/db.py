@@ -272,6 +272,15 @@ create table if not exists app_devices (
   last_seen text default '',
   revoked integer default 0
 );
+-- Live Activities (lock screen, Dynamic Island) to keep updated by push while their check runs. See push.py.
+create table if not exists live_activities (
+  token text primary key,                  -- the activity's own push token, from the phone
+  check_id text not null,
+  device_id text default '',
+  bundle text not null,
+  sandbox integer default 0,               -- 1: a build from Xcode, 0: TestFlight or the App Store
+  created_at text not null
+);
 -- Follow-up questions on a finished check (SOP 0.7.8): answered from the check, researched further only on request.
 create table if not exists followups (
   id text primary key,
@@ -442,7 +451,7 @@ def list_checks(limit=100, archived=False):
             d = row(r)
             central = c.execute("select verdict, confidence, status, claim from claims where check_id=? and status not in ('opinion','unchecked') order by central desc, rank asc limit 1", (d["id"],)).fetchone()
             d["central"] = dict(central) if central else None
-            if d["central"] and (d.get("data") or {}).get("pipeline") == "0.7":  # 0.7 has no verdict: show the headline
+            if d["central"] and (d.get("data") or {}).get("pipeline") in ("0.7", "quick"):  # no verdict in these: show the headline
                 try:
                     h = c.execute("select json_extract(data, '$.v07.finding.is_it_true.headline'), json_extract(data, '$.stage') "
                                   "from claims where check_id=? order by central desc, rank asc limit 1", (d["id"],)).fetchone()
@@ -1027,6 +1036,27 @@ def app_device_for_token(token):
             c.execute("update app_devices set last_seen=? where id=?", (t, d["id"]))
         d["admin"] = bool(d["admin"])
         return d
+
+
+def live_add(token, check_id, device_id, bundle, sandbox):
+    with conn() as c:
+        c.execute("insert or replace into live_activities (token, check_id, device_id, bundle, sandbox, created_at) values (?,?,?,?,?,?)",
+                  (token, check_id, device_id or "", bundle, 1 if sandbox else 0, now()))
+
+
+def live_all():
+    with conn() as c:
+        return [dict(r) for r in c.execute("select * from live_activities").fetchall()]
+
+
+def live_remove(token):
+    with conn() as c:
+        c.execute("delete from live_activities where token=?", (token,))
+
+
+def live_set_sandbox(token, sandbox):
+    with conn() as c:
+        c.execute("update live_activities set sandbox=? where token=?", (1 if sandbox else 0, token))
 
 
 def list_invites():
