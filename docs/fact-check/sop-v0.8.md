@@ -1,4 +1,4 @@
-# SOP: How a Limbo check works (v0.8.1)
+# SOP: How a Limbo check works (v0.8.2)
 
 0.7 approved by Skye on Dec 4, 2026. 0.8 (two lanes) from the Dec 9 strategy, [Plan: the quick, shareable check](https://claude.ai/artifact/AuoLjYNhnwsPpmWnGTpo8z). Editable copy: [Claude Doc](https://claude.ai/artifact/96ttCHT33YtvUKTF4Q5m8c). If the two differ, the doc is newer.
 
@@ -62,7 +62,7 @@ These replace Steps 5 to 7 in the quick lane.
 
 ### Q6: Fetch at once
 
-- **Do:** take the best pages round-robin across the searches, so every search gets its top page in before any gets a second (7 pages). Fetch them all at once. A page slower than 15 seconds is skipped. **(code)**
+- **Do:** take the best pages round-robin across the searches, so every search gets its top page in before any gets a second (7 pages). Fetch them all at once. Each page is asked for two ways at once, through the reader service and directly; the reader's copy is preferred for the first 3 seconds, then whichever is readable first. A page slower than 6 seconds is skipped, or 15 when fewer than 3 pages came back. **(code)**
 - **Rule:** a page with almost no readable text (a paywall, login or block) is listed as not readable. It is never retried. **(code)**
 
 ### Q7: Read once
@@ -257,7 +257,7 @@ A separate judge decides what the evidence shows for each part. It sees only the
    2. Write one plain line per part, citing the passages it rests on.
 - **Rules:**
   - Every line cites at least one passage, and the code confirms each one exists. **(code)**
-  - A second, separate check confirms each cited passage supports its line. A line that fails is removed, not softened. **(code)**
+  - A second, separate check confirms each cited passage supports its line. A line that says more than its passages is corrected to what they show, then checked again the same way. A corrected line can lower a part's result, never raise it. If nothing in it can be kept, or the correction fails too, the line is removed. Evidence numbers like (E3) never appear in a line. **(code)**
   - Absence is written as absence: "We found no record of...", never "There is no..." unless a holder said so.
   - A self-serving statement is shown as a claim.
   - A part that holds up is said plainly.
@@ -302,10 +302,11 @@ Turn the research into what the reader sees. Every field comes from the steps ab
 | Is it true | The headline, then one line per part. 42 words or fewer in all. | Steps 8 and 9 |
 | How we know | Every source: name, date, label, exact passage, what it tells us, who made it and how much to trust it | Steps 5 and 7 |
 | What would settle it | Each planned document: name, what it would show, status, one-line reason | Steps 4 and 7 |
-| Keep asking | Two short questions Limbo could research next: one that closes a gap, one a viewer would want to know next | Steps 7 to 9 |
+| Keep asking | Two short questions Limbo could research next: the one that would add most, then one a viewer would want to know next. Never a repeat of what a part already asked | Steps 7 to 9 |
 | Where it started | One line, 12 words or fewer: the creator's own reporting or experience, or repeated from someone else (named), and whether it changed on the way. No method, no dates. | Steps 5 and 6 |
 | Topic | One topic from a fixed list, used to group checks | Step 10 |
 | The trick | One tag naming how the claim got away from the record (list below), with a note of 12 words or fewer. Empty when none fits. | Q7, or Step 6's first change |
+| Story | The ongoing story someone would follow for updates, 2 to 6 words. Broader than this claim, much narrower than the topic ("Epstein files transparency") | Step 10 |
 | Title | What the check is about in 3 to 6 words, naming the subject, never the verdict. Used in lists. | Step 10 |
 
 **Source labels** (how close a source is to settling it):
@@ -403,6 +404,7 @@ Testing decides these. Each gets a change-log row when it's settled.
 
 | Date | Version | Change |
 |---|---|---|
+| Dec 26, 2026 | 0.8.2 | From Skye's 29 flags on 16 checks. One part answer in four was being deleted over a word or two that went past its source, which left the part blank and "Unsettled": it is now corrected and checked again (Step 8). A third of pages were skipped as too slow: each is now asked for two ways at once (Q6). Keep asking questions went missing or repeated a part: fixed, with a rule against repeats (Step 10). New Story field for Stay updated (Step 10). Evidence numbers are kept out of the lines the reader sees. |
 | Dec 10, 2026 | 0.8.0 | From the Dec 9 strategy ("receipts, not answers"): plain ChatGPT answered a claim about as well as Limbo, in seconds, while Limbo took 7 minutes and $1.02. Two lanes: a quick check (search, fetch and read at once, about a minute, $0.15 cap) for every video, and Dig deeper (the 0.7 research, seeded with the quick check's pages) on request. A quick check names the earliest source we found, not a confirmed origin. New stop rules for self-reported figures and paywalls (Steps 5, 7, Q7). New field: the trick. New: claim memory. |
 | Dec 8, 2026 | 0.7.9 | From Skye's review of the Evidence page: lists of papers were too long, and stories that only point back to the main record took as much room as the record. Every passage now says in 3 to 8 words what its source is (Step 7). Too long is left out. |
 | Dec 8, 2026 | 0.7.8 | From Skye: make follow-ups and source search work. Added "After the check": search covers the full text of every page the check read; a follow-up is answered from the check alone, says when the check doesn't cover it, and researches further only when the reader asks, with Step 7's rules. Nothing found afterward changes the verdict. |
