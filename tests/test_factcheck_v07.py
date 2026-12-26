@@ -27,7 +27,7 @@ PAGES = {
     "https://blog.example.com/screen-time": ("Screens everywhere", "Example Blog",
         "Screen time has doubled since 2019, experts say, and parents should worry about what that means for sleep and school."),
 }
-def fake_read(url, max_age_days=30):
+def fake_read(url, max_age_days=30, quick=False):
     existing = db.get_source_by_url(url)
     if existing and existing.get("full_text"):
         return existing, True
@@ -124,7 +124,9 @@ def structured(kw, model, tool):
              "line": ("It found that 31% of the teens it surveyed met its criteria for problematic smartphone use, which is a different thing entirely."
                       if long else "It found 31% met criteria for problematic use."), "cites": ["E1"]}]}
     if tool == "record_support":
-        return {"checks": [{"part_id": p, "supported": "UNSUPPORTED" not in line, "problem": "" if "UNSUPPORTED" not in line else "Says more than E1."}
+        return {"checks": [{"part_id": p, "supported": "UNSUPPORTED" not in line, "problem": "" if "UNSUPPORTED" not in line else "Says more than E1.",
+                            "fixed_line": {"UNSUPPORTED says more.": "", "UNSUPPORTED but fixable.": "News says so.",
+                                           "UNSUPPORTED twice.": "Still UNSUPPORTED."}.get(line, "")}
                            for p, line in __import__("re").findall(r'PART (\w+): "([^"]*)"', text)]}
     if tool == "record_headline":
         return {"stands": "does_not_stand", "headline": "The study is real. It found 31%, not 70% addicted.",
@@ -132,8 +134,8 @@ def structured(kw, model, tool):
     if tool == "record_headline_check":
         return {"headline_agrees": True, "headline_problem": "", "parts_only_agrees": True, "parts_only_problem": ""}
     if tool == "record_writing":
-        return {"keep_asking": {"gap": "What share of teens \u2014 by a clinical measure \u2014 are addicted?",
-                                "practical": "How often does your teen check their phone right after waking?"}}
+        return {"keep_asking": ["What share of teens \u2014 by a clinical measure \u2014 are addicted?",
+                                "How often does your teen check their phone right after waking?"]}
     raise AssertionError("unexpected structured tool " + tool)
 
 def hop_ids(claim_text):
@@ -255,6 +257,15 @@ cl0 = db.add_claim(cid0, 0, quote="q", claim="c", central=1, status="done")
 research.support_check({"id": cid0}, {"id": cl0}, R)
 expect(R["parts"][0]["line"] == "" and R["parts"][0]["result"] == "unsettled" and R["parts"][0]["removed_line"], "the support check removes an unsupported line, not softens it")
 expect(R["parts"][1]["line"] == "The mayor said it." and R["parts"][1]["supported"], "a supported line stays")
+for bad, res, want_line, want in [("UNSUPPORTED but fixable.", "reported_only", "News says so.", "reported_only"),
+                                  ("UNSUPPORTED but fixable.", "documented", "News says so.", "reported_only"),
+                                  ("UNSUPPORTED but fixable.", "contradicted", "News says so.", "unsettled"),
+                                  ("UNSUPPORTED twice.", "reported_only", "", "unsettled")]:
+    R["parts"] = [{"part_id": "P1", "question": "q1", "about": "fact", "result": res, "line": bad, "cites": ["E1"]}]
+    research.support_check({"id": cid0}, {"id": cl0}, R)
+    got = R["parts"][0]
+    expect(got["line"] == want_line and got["result"] == want and bool(got["cites"]) == bool(want_line),
+           f"unsupported {res} line, correction {'passes' if want_line else 'fails too'}: {want}, never raised")
 
 capcid = db.create_check("https://example.com/cap", "https://example.com/cap", "WEB")
 budget.set_cap(capcid, 0.01)  # Sonnet calls here cost $0.007 each

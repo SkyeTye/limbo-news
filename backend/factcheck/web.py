@@ -4,7 +4,8 @@ threw them away)."""
 import json
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -194,8 +195,43 @@ def fetch(url):
     return best
 
 
-def read_into_library(url, max_age_days=30):
-    """Return (source_row, from_library). Reuses a recent copy instead of refetching."""
+def fetch_quick(url, patience=3.0):
+    """fetch() for the quick check, which only waits a few seconds: the reader service and the page itself are asked at
+    the same time. The reader's cleaner copy wins if it comes within `patience` seconds; after that, whichever has
+    readable text first. Before, the page itself was only tried after the reader gave up, long after the check moved on."""
+    if not url.lower().startswith(("http://", "https://")) or url.lower().endswith(".pdf"):
+        return fetch(url)
+    t0 = time.time()
+    ex = ThreadPoolExecutor(max_workers=2)
+    reader, direct = ex.submit(_jina, url), ex.submit(_direct, url)
+    ex.shutdown(wait=False)
+
+    def good(f):
+        try:
+            res = f.result() if f.done() else None
+        except Exception:
+            return None
+        if not res:
+            return None
+        res["text"] = _clean_text(res.get("text", ""))[:MAX_TEXT]
+        res["score"] = content_score(res["text"])
+        return {**res, "thin": False} if res["score"] >= THIN or res.get("via") == "pdf" else None
+
+    pending = {reader, direct}
+    while True:
+        waited = time.time() - t0
+        best = good(reader) or (good(direct) if reader.done() or waited >= patience else None)
+        if best:
+            return best
+        if not pending:
+            return fetch(url)  # neither had readable text: the full routine, with a rendered page
+        # with the page in hand, wait for the reader only until its patience runs out
+        timeout = max(0.01, patience - waited) if direct.done() and waited < patience and good(direct) else None
+        _, pending = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
+
+
+def read_into_library(url, max_age_days=30, quick=False):
+    """Return (source_row, from_library). Reuses a recent copy instead of refetching. quick: see fetch_quick."""
     existing = db.get_source_by_url(url)
     if existing and existing.get("full_text"):
         from datetime import datetime, timezone
@@ -205,7 +241,7 @@ def read_into_library(url, max_age_days=30):
             age = 999
         if age <= max_age_days:
             return existing, True
-    res = fetch(url)
+    res = fetch_quick(url) if quick else fetch(url)
     sid, _ = db.save_source(url, res["text"], title=res.get("title", ""), final_url=res.get("final_url", ""),
                             fetched_via=res.get("via", ""), published_at=res.get("published_at", ""), file_path=res.get("file_path", ""))
     return db.get_source(sid), False

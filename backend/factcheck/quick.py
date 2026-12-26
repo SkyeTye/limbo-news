@@ -122,7 +122,7 @@ def fetch_pages(urls, seconds=None, max_seconds=None, min_pages=None):
     max_seconds = max(seconds, config.QUICK_FETCH_MAX_SECONDS if max_seconds is None else max_seconds)
     min_pages = config.QUICK_MIN_PAGES if min_pages is None else min_pages
     ex = ThreadPoolExecutor(max_workers=max(1, len(urls)))
-    futs = {ex.submit(web.read_into_library, u): u for u in urls}
+    futs = {ex.submit(web.read_into_library, u, quick=True): u for u in urls}
     t0 = time.time()
     done, pending = wait(futs, timeout=seconds)
     while pending and sum(_readable(f) for f in done) < min(min_pages, len(urls)):
