@@ -861,7 +861,7 @@ def rework_from_check(cid):
 @bp.route("/api/check/<cid>/manual-version", methods=["POST"])
 def manual_version(cid):
     """A researcher's hand-made version of a check, shown the way Limbo shows a check.
-    Body: {finding, claim_fields?, title?, pin?}. pin (default true) puts the copy, then the original, at the top."""
+    Body: {finding, claim_fields?, title?, pin?}. today (default true) dates the original, then the copy, now."""
     _require_web()
     body = request.get_json(silent=True) or {}
     finding = body.get("finding")
@@ -871,10 +871,10 @@ def manual_version(cid):
         new = db.copy_check(cid, finding, body.get("claim_fields") or {}, body.get("title"))
     except KeyError:
         abort(404)
-    if body.get("pin", True):
-        db.pin_check(cid)
-        time.sleep(0.01)
-        db.pin_check(new)
+    if body.get("today", True):  # the original, then the copy, dated now so both lead the list
+        db.date_today(cid)
+        time.sleep(1.1)
+        db.date_today(new)
     try:  # same video stills and background as the original
         import shutil
         src, dst = pipeline.frames_dir(cid), pipeline.frames_dir(new)
@@ -885,13 +885,13 @@ def manual_version(cid):
     return jsonify({"ok": True, "id": new})
 
 
-@bp.route("/api/check/<cid>/pin", methods=["POST"])
-def pin(cid):
-    """Pin or unpin a check at the top of the list. Body: {on: true|false}."""
+@bp.route("/api/check/<cid>/today", methods=["POST"])
+def date_today(cid):
+    """Date a check now, so it shows at the top of the list as today's."""
     _require_web()
     if not db.get_check(cid):
         abort(404)
-    db.pin_check(cid, bool((request.get_json(silent=True) or {}).get("on", True)))
+    db.date_today(cid)
     return jsonify({"ok": True})
 
 
