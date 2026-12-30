@@ -72,7 +72,7 @@ FOLLOWUP_CAP_USD = _num("FACTCHECK_FOLLOWUP_CAP_USD", 0.40)  # one research roun
 # ---------- SOP 0.8: the quick check (docs/fact-check/sop-v0.8.md) ----------
 # The quick lane searches and reads in parallel, in one pass, then thinks once. Dig deeper runs the 0.7 steps.
 # "quick" is what new checks use unless a check asks for "0.7" (FACTCHECK_PIPELINE still sets the default).
-VERSION_QUICK = "0.8.0"
+VERSION_QUICK = "0.8.2"
 QUICK_SEARCHES = int(_num("FACTCHECK_QUICK_SEARCHES", 6))      # searches, all run at once
 QUICK_PAGES = int(_num("FACTCHECK_QUICK_PAGES", 7))            # pages fetched at once
 QUICK_FETCH_SECONDS = _num("FACTCHECK_QUICK_FETCH_SECONDS", 6)   # pages not back by then are skipped...

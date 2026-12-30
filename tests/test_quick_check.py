@@ -26,7 +26,7 @@ PAGES = {
     "https://blog.example.com/screen-time": ("Screens everywhere", "Example Blog",
         "Screen time has doubled since 2019, experts say, and parents should worry about what that means for sleep and school."),
 }
-def fake_read(url, max_age_days=30):
+def fake_read(url, max_age_days=30, quick=False):
     existing = db.get_source_by_url(url)
     if existing and existing.get("full_text"):
         return existing, True
@@ -136,7 +136,8 @@ def structured(kw, model, tool):
     if tool == "record_headline_check":
         return {"headline_agrees": True, "headline_problem": "", "parts_only_agrees": True, "parts_only_problem": ""}
     if tool == "record_writing":
-        return {"keep_asking": {"gap": "How does the study define problematic phone use?", "practical": "What share of teens meet a clinical measure?"},
+        return {"keep_asking": ["How does the study define problematic phone use?", "What share of teens meet a clinical measure?"],
+                "story": "Teen phone addiction research",
                 "started": "From a 2023 Stanford survey, with the number changed.", "title": "Stanford teen phone study", "topic": "Tech and privacy"}
     if tool == "record_origin_tests":
         return {"tests": {t: {"pass": False, "why": "not checked"} for t in research.TESTS}, "knowledge_from": "Stanford researchers surveyed 1,200 US teens.",
@@ -190,11 +191,34 @@ expect(quick.pick_urls([({}, [{"url": "https://www.a.com/1/"}])], seeds=["https:
 long = "\n".join(["Filler about weather and sport."] * 400 + ["Stanford found 31% of teens met criteria."] + ["More filler."] * 400)
 ex = quick.excerpt(long, "Stanford found 70% of teens", limit=300)
 expect("Stanford found 31%" in ex and len(ex) <= 300, "the excerpt keeps the paragraphs that match the claim")
-web.read_into_library = lambda url, max_age_days=30: (_ for _ in ()).throw(RuntimeError("HTTP 404")) if "slow" in url else fake_read(url)
+web.read_into_library = lambda url, max_age_days=30, quick=False: (_ for _ in ()).throw(RuntimeError("HTTP 404")) if "slow" in url else fake_read(url)
 pages = quick.fetch_pages(["https://news.example.org/stanford-phone-study", "https://slow.example.com/x"])
 expect(pages[0][1] and not pages[0][2] and pages[1][1] is None, "a page that fails is skipped, not waited for")
 import time as _t
-def _slowish(url, max_age_days=30):
+LONG = "This is a full sentence with well over forty characters in it for the reader. " * 6
+expect(research.no_refs("We saw no text of it (E3, D1). The bill (H.R. 185) passed (E2).") == "We saw no text of it. The bill (H.R. 185) passed.",
+       "evidence numbers never reach the reader")
+_j, _d, _f = web._jina, web._direct, web.fetch
+def race(j, d, js=0.0, ds=0.0):
+    def run(x, s):
+        _t.sleep(s)
+        if isinstance(x, Exception):
+            raise x
+        return x and {"title": "", "text": x, "published_at": ""}
+    web._jina, web._direct = (lambda u, engine=None: run(j, js) and {**run(j, 0), "via": "jina"}), (lambda u: {**run(d, ds), "via": "direct"})
+    t = _t.time()
+    return web.fetch_quick("https://a.com/x", patience=0.3)["via"], _t.time() - t
+expect(race(LONG, LONG, js=0.1)[0] == "jina", "the reader's cleaner copy wins when it comes in time")
+via, took = race(LONG, LONG, js=1.5)
+expect(via == "direct" and took < 0.8, "a slow reader no longer loses a page that loads fine by itself")
+expect(race(None, LONG, ds=0.1)[0] == "direct", "the reader failing goes straight to the page")
+expect(race(LONG, RuntimeError("HTTP 403"), js=0.5)[0] == "jina", "a blocked page still waits for the reader")
+web.fetch = lambda u: {"via": "full routine"}
+expect(race("menu", "menu")[0] == "full routine", "neither readable: the full routine runs")
+web._jina, web._direct, web.fetch = _j, _d, _f
+expect(research.ask_list({"keep_asking": '["not coerced"]'}) and research.ask_list({"keep_asking": ["a", "b", "c"]}) == ["a", "b"]
+       and research.ask_list({"keep_asking": [{"gap": "a", "practical": "b"}]}) == ["a", "b"] and research.ask_list({"keep_asking": {"gap": "a", "practical": ""}}) == ["a"] and research.ask_list({}) == [], "Keep asking reads any shape")
+def _slowish(url, max_age_days=30, quick=False):
     if "late" in url:
         _t.sleep(0.6)
     return fake_read("https://news.example.org/stanford-phone-study")

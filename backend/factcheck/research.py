@@ -107,12 +107,12 @@ steplog.define({
     "line_cites_passage": ("Every line cites at least one passage or document status, and each one exists.", "code"),
     "documented_needs_document": ("'Documented' or 'Contradicted' needs a document, or own words when the part is about what was said or lived.", "code"),
     "line_length": ("Each part's line fits the 42-word limit for Is it true.", "code"),
-    "line_supported": ("A second check confirms the cited passages support the line. A line that fails is removed.", "code"),
+    "line_supported": ("A second check confirms the cited passages support the line. A line that fails is corrected to what they show and checked again, or removed.", "code"),
     # 9 · point
     "point_no_new_research": ("Uses only the passages already gathered: no tools, no search.", "code"),
     "headline_agrees_with_parts": ("The headline never contradicts a part. If it does, the parts-only headline is used.", "code"),
     # 10, 11 · write and final checks
-    "two_questions": ("Keep asking has two questions: one that closes a gap, one that's practical.", "code"),
+    "two_questions": ("Keep asking has two questions.", "code"),
     "final_word_for_word": ("Every passage appears word for word in its saved source.", "code"),
     "final_lines_cited": ("Every line in the finding cites a passage and passed the support check.", "code"),
     "final_documents_status": ("Every planned document has a status and a one-line reason.", "code"),
@@ -173,6 +173,11 @@ def no_dash(s):
         return s
     s = re.sub(r"\s*\u2014\s*", ", ", s)
     return re.sub(r",\s*,", ",", s)
+
+
+def no_refs(s):
+    """Our own evidence numbers ("(E3, D1)") mean nothing to a reader. The line keeps its cites separately."""
+    return re.sub(r"\s*\((?:[ED]\d+(?:\s*(?:,|and|;)\s*)*)+\)", "", s or "").strip()
 
 
 def shape_text(plan):
@@ -839,13 +844,16 @@ SETTLE_SCHEMA = {
 
 SUPPORT_SYSTEM = """You check lines against the evidence they cite. For each line you see only the cited passages (with their labels) and the cited document statuses.
 
-A line is supported only if every factual statement in it is backed by what it cites. A line about what is missing ("We found no record of...") is supported by the document statuses it cites. Be strict: a line that says more than its evidence, or states as fact what the evidence only reports, is not supported. Do not judge the claim yourself."""
+A line is supported only if every factual statement in it is backed by what it cites. A line about what is missing ("We found no record of...") is supported by the document statuses it cites. Be strict: a line that says more than its evidence, or states as fact what the evidence only reports, is not supported. Do not judge the claim yourself.
+
+When a line is not supported, also write fixed_line: the same answer to the part's question, saying only what the cited passages and statuses show. Keep what is right and change just the words that go too far ("Only X says" becomes "X says"; "unencrypted" becomes the source's own words). Plain words, 20 words or fewer, no E or D numbers. If nothing in the line can be kept, or the line is supported, fixed_line is ""."""
 
 SUPPORT_SCHEMA = {
     "type": "object",
     "properties": {"checks": {"type": "array", "items": {"type": "object", "properties": {
-        "part_id": {"type": "string"}, "supported": {"type": "boolean"}, "problem": {"type": "string"}},
-        "required": ["part_id", "supported", "problem"]}}},
+        "part_id": {"type": "string"}, "supported": {"type": "boolean"}, "problem": {"type": "string"},
+        "fixed_line": {"type": "string"}},
+        "required": ["part_id", "supported", "problem", "fixed_line"]}}},
     "required": ["checks"],
 }
 
@@ -893,7 +901,7 @@ def apply_settle_rules(st, R, out):
         a = answers.get(p["id"]) or {}
         result = a.get("result") if a.get("result") in RESULTS else "unsettled"
         cites = [c for c in a.get("cites") or [] if c in ev or c in docs]
-        line = no_dash((a.get("line") or "").strip())
+        line = no_refs(no_dash((a.get("line") or "").strip()))
         has_ev = any(p["id"] in e["part_ids"] for e in ev.values())
         note = ""
         if not a:
@@ -964,6 +972,20 @@ def support_text(R, parts):
     return "\n".join(out)
 
 
+FIXED_LINE_WORDS = 25
+
+
+def _fixed_lines(parts, verdicts):
+    """The unsupported lines that came back with a usable correction, as copies carrying the corrected line."""
+    out = []
+    for s in parts:
+        v = verdicts.get(s["part_id"]) or {}
+        line = no_refs(no_dash((v.get("fixed_line") or "").strip()))
+        if v and not v.get("supported") and line and line != s["line"] and words(line) <= FIXED_LINE_WORDS:
+            out.append({**s, "line": line})
+    return out
+
+
 def support_check(check, claim, R):
     parts = [s for s in R["parts"] if s["line"]]
     if not parts:
@@ -976,6 +998,13 @@ def support_check(check, claim, R):
                              max_tokens=3000)
         verdicts = {c.get("part_id"): c for c in out.get("checks") or []}
         ev = _ev(R)
+        fixed, second = _fixed_lines(parts, verdicts), None
+        if fixed:  # a correction is a new line, so it gets the same check before anyone reads it
+            second = llm.structured(config.m("SUPPORT_MODEL"), SUPPORT_SYSTEM, [{"type": "text", "text": support_text(R, fixed)}],
+                                    "record_support", SUPPORT_SCHEMA, max_tokens=3000)
+            passed = {c.get("part_id") for c in second.get("checks") or [] if c.get("supported")}
+            fixed = [f for f in fixed if f["part_id"] in passed]
+        fixed = {f["part_id"]: f["line"] for f in fixed}
         for s in R["parts"]:
             if not s["line"]:
                 continue
@@ -983,12 +1012,17 @@ def support_check(check, claim, R):
             ok = bool(v and v.get("supported"))
             s["supported"] = ok
             st.rule("line_supported", ok, f"{s['part_id']}: {(v or {}).get('problem') or ('not checked' if not v else '')}".strip(": "))
-            if not ok:  # removed, not softened
+            if not ok and s["part_id"] in fixed:  # corrected to what the passages show, and checked again
+                s["first_line"], s["line"], s["supported"] = s["line"], fixed[s["part_id"]], True
+                s["note"] = "The line was corrected to what its passages show. " + ((v or {}).get("problem") or "")
+                # the first line went too far, so a firm result steps down; it is never raised
+                s["result"] = {"documented": "reported_only", "contradicted": "unsettled"}.get(s["result"], s["result"])
+            elif not ok:  # nothing in it could be kept
                 s["removed_line"], s["line"], s["cites"] = s["line"], "", []
                 s["note"] = "The line was removed: the passages it cited didn't support it. " + ((v or {}).get("problem") or "")
                 has_ev = any(s["part_id"] in e["part_ids"] for e in ev.values())
                 s["result"] = "unsettled" if has_ev else "nothing_found"
-        st.out({"parts": R["parts"], "model_answer": out})
+        st.out({"parts": R["parts"], "model_answer": out, "second_check": second})
 
 
 # =====================================================================
@@ -1119,11 +1153,21 @@ TOPICS = ["Politics and elections", "Government and law", "Policing and safety",
           "Science and climate", "Tech and privacy", "Immigration", "World", "Culture and media", "Other"]
 
 
+ASK_WORDS_MAX = 18  # the prompt asks for 12; a slightly long question is still better than none
+
+
+def ask_list(written):
+    """The writer's questions, as a list. Older saved answers used {"gap", "practical"}."""
+    ka = written.get("keep_asking") or []
+    qs = [q for x in (ka if isinstance(ka, list) else [ka]) for q in (x.values() if isinstance(x, dict) else [x])]
+    return [q for q in (no_dash(str(q or "").strip()) for q in qs) if q][:2]
+
+
 def ask_problems(qs):
     """Keep-asking questions must be short and researchable, not addressed to a person."""
     bad = []
     for q in qs:
-        if words(q) > 14:
+        if words(q) > ASK_WORDS_MAX:
             bad.append(f"too long ({words(q)} words): {q}")
         if re.match(r"(?i)\s*(ask|tell|call|email|contact|will you|did you|do you|have you|would you)\b", q):
             bad.append(f"addressed to a person: {q}")
@@ -1131,11 +1175,13 @@ def ask_problems(qs):
 
 
 WRITE_SYSTEM = """You write one small part of a fact-check finding from research that is already done: what to keep asking. Everything else in the finding is assembled from the research.
-- keep_asking: exactly two short questions, 12 words or fewer each. Each must be something Limbo could research next in public records, data or reporting. gap: the question that would close the biggest gap in what we found. practical: what a viewer would most want to know next.
+- keep_asking: exactly two short questions, 12 words or fewer each. Each must be something Limbo could research next in public records, data or reporting. First the one that would add most to what we found, then what a viewer would most want to know next.
+  Never repeat what THE PARTS already asked, even in other words and even when a part wasn't settled: the reader just read those. Ask what comes after them.
   Never address a person ("Ask the mayor...", "Will you...", "Did you..."), never ask for private information, and never ask what someone thinks or plans. Ask about facts that are written down somewhere.
   Good: "Did the city council vote to end the Flock contract?" Bad: "Ask your council member whether they plan to renew the contract."
 - topic: the one topic this check is about, from the list.
 - title: what the check is about, 3 to 6 words, so someone scrolling a list remembers it at a glance. Name the specific subject, not the verdict. Good: "Senate vote on Venezuela strikes", "LA rent-control billboard", "Flock license plate cameras". Bad: "A claim about a vote", "Partly true"
+- story: the ongoing story someone would follow for updates, 2 to 6 words. Broader than this one claim, much narrower than the topic. Good: "Epstein files transparency", "Flock camera contracts", "Congress stock trading". Bad: "Government and law", "The December 24 deadline"
 - started: one line, 12 words or fewer, telling a viewer where this came from. Only what matters: is it the creator's own reporting, experience or recording, or repeated from someone else (name them), and did it change on the way. No dates, no method, no hedging.
   Good: "Her own investigative reporting." "Repeated from a Fox News segment, with the number rounded up." "From a 2019 city audit, quoted accurately." Bad: "We traced the claim through several sources and found that it likely originated..."
   If we couldn't find where it started, say "We couldn't find where this started." 
@@ -1144,13 +1190,13 @@ Plain words, short sentences. About the claim, never the creator. No em dashes."
 WRITE_SCHEMA = {
     "type": "object",
     "properties": {
-        "keep_asking": {"type": "object", "properties": {"gap": {"type": "string"}, "practical": {"type": "string"}},
-                        "required": ["gap", "practical"]},
+        "keep_asking": {"type": "array", "items": {"type": "string"}, "description": "Exactly two questions"},
         "topic": {"type": "string", "enum": TOPICS},
         "started": {"type": "string"},
         "title": {"type": "string"},
+        "story": {"type": "string"},
     },
-    "required": ["keep_asking", "topic", "started", "title"],
+    "required": ["keep_asking", "topic", "started", "title", "story"],
 }
 
 
@@ -1209,7 +1255,6 @@ def assemble(claim, R, origin, trace_result, written):
                     "status_name": DOC_STATUS_NAME.get(d.get("status"), ""), "reason": d.get("reason", ""), "holder": d.get("holder", ""),
                     "how_to_get": d.get("how_to_get", ""), "searched": d.get("searched", ""), "unconfirmed": bool(d.get("unconfirmed")),
                     "planned": d.get("planned", True), "part_ids": d["part_ids"]} for d in R.get("documents") or []]
-    ka = written.get("keep_asking") or {}
     return {
         "who_said_it": no_dash(who_said_it(origin, trace_result)),
         "origin_status": origin.get("status"), "origin_status_name": ORIGIN_STATUS_NAME.get(origin.get("status"), ""),
@@ -1218,9 +1263,11 @@ def assemble(claim, R, origin, trace_result, written):
         "is_it_true": {"headline": point.get("shown", ""), "stands": point.get("stands", ""), "parts": parts},
         "how_we_know": how,
         "what_would_settle_it": settle_docs,
-        "keep_asking": [q for q in (no_dash((ka.get("gap") or "").strip()), no_dash((ka.get("practical") or "").strip())) if q],
+        "keep_asking": ask_list(written),
         "started": no_dash((written.get("started") or "").strip()) if words(written.get("started") or "") <= 16 else "",
         "title": no_dash((written.get("title") or "").strip().rstrip(".")) if words(written.get("title") or "") <= 8 else "",
+        # what Stay updated follows: narrower than the topic, broader than this check
+        "story": no_dash((written.get("story") or "").strip().rstrip(".")) if words(written.get("story") or "") <= 8 else "",
         "topic": written.get("topic") if written.get("topic") in TOPICS else guess_topic(claim.get("claim", "")),
         "trick": trick_of(R, origin),
         "lane": R.get("lane") or "deep",
