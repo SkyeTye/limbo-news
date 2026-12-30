@@ -858,6 +858,43 @@ def rework_from_check(cid):
     return jsonify({"ok": True, "id": case_id})
 
 
+@bp.route("/api/check/<cid>/manual-version", methods=["POST"])
+def manual_version(cid):
+    """A researcher's hand-made version of a check, shown the way Limbo shows a check.
+    Body: {finding, claim_fields?, title?, pin?}. pin (default true) puts the copy, then the original, at the top."""
+    _require_web()
+    body = request.get_json(silent=True) or {}
+    finding = body.get("finding")
+    if not isinstance(finding, dict) or not (finding.get("is_it_true") or {}).get("headline"):
+        return jsonify({"error": "finding with is_it_true.headline is required"}), 400
+    try:
+        new = db.copy_check(cid, finding, body.get("claim_fields") or {}, body.get("title"))
+    except KeyError:
+        abort(404)
+    if body.get("pin", True):
+        db.pin_check(cid)
+        time.sleep(0.01)
+        db.pin_check(new)
+    try:  # same video stills and background as the original
+        import shutil
+        src, dst = pipeline.frames_dir(cid), pipeline.frames_dir(new)
+        if os.path.isdir(src) and not os.path.exists(dst):
+            shutil.copytree(src, dst)
+    except OSError:
+        pass
+    return jsonify({"ok": True, "id": new})
+
+
+@bp.route("/api/check/<cid>/pin", methods=["POST"])
+def pin(cid):
+    """Pin or unpin a check at the top of the list. Body: {on: true|false}."""
+    _require_web()
+    if not db.get_check(cid):
+        abort(404)
+    db.pin_check(cid, bool((request.get_json(silent=True) or {}).get("on", True)))
+    return jsonify({"ok": True})
+
+
 @bp.route("/api/rework/<case_id>", methods=["POST"])
 def rework_save(case_id):
     """Save some of a case's answers (only the fields sent change). The app calls this as you type."""

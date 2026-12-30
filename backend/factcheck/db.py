@@ -363,7 +363,7 @@ def init():
             for table, col, decl in [("hops", "source_type", "text default ''"), ("hops", "compare", "text default ''"),
                                      ("hops", "paraphrase", "text default ''"), ("hops", "source_name", "text default ''"),
                                      ("checks", "archived", "integer default 0"), ("audit", "step_id", "integer"),
-                                     ("app_invites", "beta", "integer default 0")]:
+                                     ("app_invites", "beta", "integer default 0"), ("checks", "pinned_at", "text")]:
                 cols = {r[1] for r in con.execute(f"pragma table_info({table})").fetchall()}
                 if col not in cols:
                     con.execute(f"alter table {table} add column {col} {decl}")
@@ -412,6 +412,44 @@ def create_check(url, clean_url, platform, via="app"):
     return cid
 
 
+def pin_check(cid, on=True):
+    """Pinned checks sit at the top of the list, newest pin first."""
+    with conn() as c:
+        at = datetime.now(timezone.utc).isoformat(timespec="microseconds") if on else None
+        c.execute("update checks set pinned_at=? where id=?", (at, cid))
+
+
+def copy_check(cid, finding, claim_fields=None, title=None):
+    """A copy of a check whose central claim shows a hand-written finding (a researcher's manual version).
+    Same video, frames and background; its own id, marked data.manual_of. Returns the new id."""
+    src = get_check(cid)
+    if not src:
+        raise KeyError(cid)
+    new = new_id(8)
+    t = now()
+    data = dict(src.get("data") or {})
+    data.update(manual_of=cid)
+    cols = [k for k in src.keys() if k not in ("id", "data", "created_at", "updated_at", "pinned_at")]
+    vals = [src[k] for k in cols]
+    with conn() as c:
+        c.execute(f"insert into checks (id, data, created_at, updated_at, {', '.join(cols)}) values (?,?,?,?,{', '.join('?' for _ in cols)})",
+                  (new, json.dumps(data, ensure_ascii=False), t, t, *vals))
+        c.execute("update checks set clean_url=?, via='manual', status='done', title=? where id=?",
+                  (src["clean_url"] + "#manual", title or src.get("title") or "", new))
+    claims = claims_for(cid)
+    central = next((x for x in claims if x.get("central")), claims[0] if claims else None)
+    if central:
+        f = {k: v for k, v in central.items() if v is not None and k not in ("id", "check_id", "idx", "created_at", "updated_at", "data")}
+        f.update(claim_fields or {})
+        cd = dict(central.get("data") or {})
+        v07 = dict(cd.get("v07") or {})
+        v07["finding"] = finding
+        cd.update(v07=v07, stage="done", manual=True)
+        f["status"] = "done"
+        add_claim(new, central.get("idx") or 0, data=cd, **f)
+    return new
+
+
 def find_check_by_url(clean_url):
     with conn() as c:
         return row(c.execute("select * from checks where clean_url=? order by created_at desc limit 1", (clean_url,)).fetchone())
@@ -445,7 +483,7 @@ def merge_check_data(cid, **patch):
 
 def list_checks(limit=100, archived=False):
     with conn() as c:
-        rows = c.execute("select * from checks where coalesce(archived,0)=? order by created_at desc limit ?", (1 if archived else 0, limit)).fetchall()
+        rows = c.execute("select * from checks where coalesce(archived,0)=? order by pinned_at is null, pinned_at desc, created_at desc limit ?", (1 if archived else 0, limit)).fetchall()
         out = []
         for r in rows:
             d = row(r)
