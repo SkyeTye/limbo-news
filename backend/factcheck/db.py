@@ -412,11 +412,10 @@ def create_check(url, clean_url, platform, via="app"):
     return cid
 
 
-def pin_check(cid, on=True):
-    """Pinned checks sit at the top of the list, newest pin first."""
+def date_today(cid):
+    """Move a check's date to now, so it sorts to the top of the list like a new check."""
     with conn() as c:
-        at = datetime.now(timezone.utc).isoformat(timespec="microseconds") if on else None
-        c.execute("update checks set pinned_at=? where id=?", (at, cid))
+        c.execute("update checks set created_at=?, pinned_at=null where id=?", (now(), cid))
 
 
 def copy_check(cid, finding, claim_fields=None, title=None):
@@ -483,7 +482,7 @@ def merge_check_data(cid, **patch):
 
 def list_checks(limit=100, archived=False):
     with conn() as c:
-        rows = c.execute("select * from checks where coalesce(archived,0)=? order by pinned_at is null, pinned_at desc, created_at desc limit ?", (1 if archived else 0, limit)).fetchall()
+        rows = c.execute("select * from checks where coalesce(archived,0)=? order by created_at desc limit ?", (1 if archived else 0, limit)).fetchall()
         out = []
         for r in rows:
             d = row(r)
